@@ -1,50 +1,127 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="160" alt="Parde logo: teal curtains opening on an orange sun at night">
+
 # Parde
 
-Plays a video as your Windows desktop wallpaper, using as little of the PC as possible.
+**Video wallpapers for Windows that your GPU barely notices.**
 
-It is one small program (about 400 KB) with no browser, no .NET and no bundled video player. It only plays videos, on the primary screen, without sound.
+[![Release](https://img.shields.io/github/v/release/jafarimehrshad/parde?color=18a08c)](https://github.com/jafarimehrshad/parde/releases/latest)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-ffb85c)](LICENSE)
+![Windows, 64-bit](https://img.shields.io/badge/Windows-64--bit-141b34)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-141b34)
 
-## Use it
+### [⬇️ Download parde.exe](https://github.com/jafarimehrshad/parde/releases/latest/download/parde.exe)
 
-1. [Download `parde.exe`](https://github.com/jafarimehrshad/parde/releases/latest/download/parde.exe), put it in a folder where it can stay, and run it. The first time, it asks for a video. The program isn't signed, so if Windows shows a warning, choose **More info**, then **Run anyway**.
-2. It makes a small copy that fits your screen, which takes a few seconds and happens once for each video. Your own file is never changed.
-3. From then on, use the curtain icon in the notification area:
+One 400 KB file. Nothing to install.
 
-- **Choose a video…** plays another one.
-- **Pause** stands still until you choose Resume.
-- **Smoothness** sets 20, 24, 30 or 60 frames per second. The cost grows with the number.
-- **Pause when windows cover the desktop** is on at first. Turn it off to keep the video playing behind maximised windows, which costs about as much as playing it in view.
-- **Decode on the CPU** is for PCs whose GPU has trouble with video. It uses more power.
-- **Start with Windows** starts Parde when you sign in.
+[Get started](#-get-started) · [Parde or Lively?](#%EF%B8%8F-parde-or-lively) · [How it works](#-why-it-is-so-light) · [Build it](#%EF%B8%8F-build-it)
 
-You can also run `parde.exe "C:\path\video.mp4"` to change the video, and `parde.exe --quit` to stop it.
+</div>
 
-It stops by itself, using no CPU or GPU, while windows cover the desktop (unless you turn that off), the PC is locked or asleep, the screen is off, or battery saver is on.
+---
 
-## Why it is light
+*Parde* (پرده) is Persian for "curtain". It plays a video behind your desktop icons and leaves the rest of the PC for you:
 
-- **A copy made for your screen.** A 4K video at 60 fps has 10 times more pixels per second than a 1080p screen shows at 24 fps. Parde does that reduction once, not for ever.
-- **Nothing is drawn.** The GPU's video engine decodes each frame, and Windows' desktop compositor is handed that same memory. There is no copy and no shader.
-- **The right GPU.** It opens only the GPU that the screen is wired to, so a laptop's second one isn't used.
-- **No disk reads.** Clips up to 200 MB play from memory.
+| 🎮 Busiest GPU engine | 🧠 CPU | 💾 Memory | 😴 When paused |
+|:---:|:---:|:---:|:---:|
+| **4.5%** | **0.06%** | **about 90 MB** | **no GPU use** |
 
-The rest of the cost is Windows redrawing the desktop for each frame. Parde can't avoid that part, and fewer frames per second is what lowers it.
+<div align="center"><sub>Measured on a laptop's Intel UHD Graphics with a 4K, 60 fps video, shown at 1080p and 20 fps. <a href="#how-this-was-measured">Details</a></sub></div>
 
-## Compared with Lively
+## ✨ Features
 
-[Lively Wallpaper](https://github.com/rocksdanister/lively) plays the original file as it is, while Parde plays its small copy. Both were given the same 4K, 60 fps video on the same laptop:
+- 🪶 **Tiny.** No browser, no .NET and no bundled video player.
+- 🎬 **Any video Windows can open.** Give it a 4K file and it makes a light copy. Yours is never changed.
+- ⏸️ **Knows when to stop.** It pauses when windows cover the desktop, the PC is locked or asleep, the screen is off, or battery saver is on.
+- 🎚️ **Your choice of smoothness.** 20, 24, 30 or 60 frames per second.
+- 💻 **Kind to laptops.** It only uses the GPU your screen is wired to, so the second one can rest.
+- 🔒 **Private.** It never goes online.
+
+## 🚀 Get started
+
+1. **[Download `parde.exe`](https://github.com/jafarimehrshad/parde/releases/latest/download/parde.exe)** and put it in a folder where it can stay.
+2. **Run it and choose a video.** Parde takes a few seconds to make a copy that fits your screen, once for each video.
+3. **Enjoy your desktop.** 🌌 Everything else is in the menu of the curtain icon, near the clock.
+
+> [!NOTE]
+> The program isn't signed, so Windows may show a warning the first time. To run it anyway, choose **More info**, then **Run anyway**.
+
+### The menu
+
+| | Choose | To |
+|:---:|---|---|
+| 🎬 | **Choose a video…** | play another one |
+| ⏯️ | **Pause** / **Resume** | stop and start the video yourself |
+| 🎚️ | **Smoothness** | set the frames per second. More frames cost more. |
+| 🪟 | **Pause when windows cover the desktop** | save power behind maximised windows. It is on at first. |
+| 🔧 | **Decode on the CPU** | get around a GPU that has trouble with video. It uses more power. |
+| 🌅 | **Start with Windows** | have it ready when you sign in |
+
+<details>
+<summary>⌨️ <b>From the command line</b></summary>
+
+```
+parde.exe "C:\path\video.mp4"    change the video
+parde.exe --quit                 stop Parde
+```
+
+</details>
+
+## ⚖️ Parde or Lively?
+
+[Lively Wallpaper](https://github.com/rocksdanister/lively) is a great app that does far more. Parde does one thing and spends as little as it can on it.
+
+| | 🪟 Parde | Lively |
+|---|:---:|:---:|
+| Video wallpapers | ✅ | ✅ |
+| Web pages and interactive wallpapers | ❌ | ✅ |
+| Sound | ❌ | ✅ |
+| Several screens | ❌ primary only | ✅ |
+| Plays the original at full quality | ❌ a lighter copy | ✅ |
+| **Busiest GPU engine** | **4.5%** | 91% |
+| **CPU** | **0.06%** | 0.8% |
+| **Memory** | **about 90 MB** | about 570 MB |
+| **Size on disk** | **0.4 MB**, plus the copy | about 700 MB |
+
+**Why such a gap?** Lively was playing the 4K original at 60 fps, and Parde its own 1080p copy at 20 fps. So Lively's picture is smoother and a little sharper. When Lively played Parde's copy, it needed 8.6%.
+
+<details id="how-this-was-measured">
+<summary>🔬 <b>How this was measured</b></summary>
+
+<br>
 
 | Intel GPU engine | Parde | Lively | Lively playing Parde's copy |
-|---|---|---|---|
+|---|:---:|:---:|:---:|
 | 3D | 4.5% | 91% | 8.6% |
 | Video decoding | 4.4% | 22% | 3.0% |
 | Video processing | 3.9% | 0% | 0% |
 
-Most of the difference comes from the copy: it is 1080p at 20 fps, so there is far less to decode and draw. That is also the trade-off. Lively's picture is smoother and a little sharper, and it can show web pages and interactive wallpapers, which Parde can't.
+- Both apps were given the same 4K, 60 fps H.264 video, with the desktop in view.
+- The figures are averages of two 30-second runs each. For the GPU, they count the app and Windows' desktop compositor together. CPU is a share of the whole processor.
+- The laptop has an i7-12650H with Intel UHD Graphics and a 1080p, 144 Hz screen, running Windows 11.
+- Lively was version 2.1.0.8, using its mpv player with hardware decoding.
 
-These are averages of two 30-second runs each, with the desktop in view. They count the app and Windows' desktop compositor together. The laptop has Intel UHD Graphics (i7-12650H) and a 1080p, 144 Hz screen, and Lively was version 2.1.0.8 using its mpv player with hardware decoding. A smaller video or another GPU will give different numbers.
+A smaller video or another GPU will give different numbers. To see what Parde costs on your PC, show the desktop and run `tools\measure.ps1`.
 
-## Build it
+</details>
+
+## 🪶 Why it is so light
+
+```mermaid
+flowchart LR
+    A["🎬 Your video"] -->|"once"| B["🪶 Small copy<br>your screen's size"]
+    B --> C["⚡ GPU video engine<br>decodes each frame"]
+    C -->|"same memory,<br>no copying"| D["🖥️ Windows shows it<br>behind your icons"]
+```
+
+- **A copy made for your screen.** A 4K video at 60 fps has 12 times more pixels per second than a 1080p screen shows at 20 fps. Parde does that reduction once, not for ever.
+- **Nothing is drawn.** The GPU's video engine decodes each frame, and Windows' desktop compositor is handed that same memory. There is no shader.
+- **No disk reads.** Copies up to 200 MB play from memory.
+
+The rest of the cost is Windows redrawing the desktop for each frame. Parde can't avoid that part, and fewer frames per second is what lowers it.
+
+## 🛠️ Build it
 
 You need CMake, Ninja and a recent MinGW-w64 GCC, such as [WinLibs](https://winlibs.com).
 
@@ -53,23 +130,31 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++
 cmake --build build
 ```
 
-The result is `build\parde.exe`, which needs no other files. To see what it costs on your PC, show the desktop and run `tools\measure.ps1`.
+The result is `build\parde.exe`, which needs no other files.
 
-## Good to know
+<details>
+<summary>🗺️ <b>Where things are in the code</b></summary>
 
-- Parde plays the videos Windows can open. If one is refused, convert it to MP4 with H.264.
-- Settings, copies and a short log are in `%LOCALAPPDATA%\Parde`. To remove Parde, turn off *Start with Windows*, quit it, and delete that folder and the program.
-- Windows has no official way to put a window behind the desktop icons. All of that is in `src/desktop.cpp`, in case a Windows update changes it.
+<br>
 
-## Where things are
+| In `src` | What it does |
+|---|---|
+| `app` | the tray icon, and what plays when |
+| `importer` | makes the copy |
+| `clip`, `decoder`, `presenter`, `player` | read, decode, show and time the frames |
+| `desktop` | the window behind the icons |
+| `visibility` | whether the desktop can be seen |
+| `graphics`, `settings`, `dialogs`, `common` | shared parts |
 
-- `app` – the tray icon, and what plays when
-- `importer` – makes the copy
-- `clip`, `decoder`, `presenter`, `player` – read, decode, show and time the frames
-- `desktop` – the window behind the icons
-- `visibility` – whether the desktop can be seen
-- `graphics`, `settings`, `dialogs`, `common` – shared parts
+</details>
 
-## Licence
+## 💡 Good to know
 
-[MIT](LICENSE)
+- **A video is refused?** Convert it to MP4 with H.264.
+- **Tested on** one Windows 11 PC so far. If you try it on another, [tell how it went](https://github.com/jafarimehrshad/parde/issues).
+- **To remove it,** turn off *Start with Windows*, quit Parde, then delete the program and the folder `%LOCALAPPDATA%\Parde`, which holds the settings, copies and a short log.
+- **After a big Windows update,** the wallpaper might need a fix: Windows has no official way to put a window behind the desktop icons. All of that code is in `src/desktop.cpp`.
+
+## 📄 Licence
+
+[MIT](LICENSE). Use it, change it and share it.
