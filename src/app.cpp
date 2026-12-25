@@ -1,0 +1,460 @@
+#include "app.h"
+
+#include "desktop.h"
+#include "dialogs.h"
+#include "visibility.h"
+
+#include <windowsx.h>
+#include <wtsapi32.h>
+
+namespace {
+
+constexpr wchar_t kAppClass[] = L"PardeApp";
+constexpr wchar_t kWallpaperClass[] = L"PardeWallpaper";
+
+constexpr UINT kTrayMessage = WM_APP + 1;
+constexpr UINT kConvertedMessage = WM_APP + 2;
+constexpr UINT kChooseMessage = WM_APP + 3;
+
+constexpr UINT_PTR kWatchTimer = 1;    // once a second
+constexpr UINT_PTR kSoonTimer = 2;     // right after a window changed
+constexpr UINT_PTR kScreenTimer = 3;   // once a new resolution has settled
+
+enum Command : UINT {
+    kChoose = 100,
+    kPause,
+    kFps20,
+    kFps24,
+    kFps30,
+    kFps60,
+    kDecodeOnCpu,
+    kStartWithWindows,
+    kQuit,
+};
+
+// Missing from the MinGW headers.
+constexpr GUID kPowerSaving = {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}};
+constexpr GUID kEnergySaver = {0x550e8400, 0xe29b, 0x41d4, {0xa7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00}};
+
+App* theApp = nullptr;
+
+bool Exists(const std::wstring& path) {
+    return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+}  // namespace
+
+// Starting and stopping
+
+bool App::Forward(const std::wstring& video, bool quit) {
+    HWND running = FindWindowW(kAppClass, nullptr);
+    if (!running) return false;
+    DWORD process = 0;
+    GetWindowThreadProcessId(running, &process);
+    AllowSetForegroundWindow(process);
+    if (quit) {
+        PostMessageW(running, WM_CLOSE, 0, 0);
+    } else if (video.empty()) {
+        PostMessageW(running, kChooseMessage, 0, 0);
+    } else {
+        COPYDATASTRUCT data{1, static_cast<DWORD>(video.size() * sizeof(wchar_t)), const_cast<wchar_t*>(video.data())};
+        SendMessageW(running, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data));
+    }
+    return true;
+}
+
+bool App::Start(const std::wstring& video) {
+    theApp = this;
+
+    WNDCLASSW appClass{};
+    appClass.lpfnWndProc = WindowProc;
+    appClass.hInstance = instance_;
+    appClass.lpszClassName = kAppClass;
+    RegisterClassW(&appClass);
+    WNDCLASSW wallpaperClass{};
+    wallpaperClass.lpfnWndProc = WallpaperProc;
+    wallpaperClass.hInstance = instance_;
+    wallpaperClass.lpszClassName = kWallpaperClass;
+    RegisterClassW(&wallpaperClass);
+
+    // Explorer announces a new taskbar only to top-level windows, so this can't
+    // be a message-only one. It is never shown.
+    taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+    window_ = CreateWindowExW(WS_EX_TOOLWINDOW, kAppClass, L"Parde", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance_,
+                              nullptr);
+    if (!window_) return false;
+
+    settings_.Load();
+    ShowTrayIcon();
+    WTSRegisterSessionNotification(window_, NOTIFY_FOR_THIS_SESSION);
+    const GUID* const notes[] = {&GUID_CONSOLE_DISPLAY_STATE, &kPowerSaving, &kEnergySaver};
+    for (int i = 0; i < 3; ++i) {
+        powerNotes_[i] = RegisterPowerSettingNotification(window_, notes[i], DEVICE_NOTIFY_WINDOW_HANDLE);
+    }
+    hooks_[0] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWindowEvent, 0, 0,
+                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    hooks_[1] = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZEEND, nullptr, OnWindowEvent, 0, 0,
+                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    SetCoalescableTimer(window_, kWatchTimer, 1000, nullptr, 250);
+
+    if (!video.empty()) {
+        Use(video, false);
+    } else if (settings_.video.empty()) {
+        PostMessageW(window_, kChooseMessage, 0, 0);
+    } else {
+        Use(settings_.video, true);
+    }
+    return true;
+}
+
+int App::Run() {
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return static_cast<int>(message.wParam);
+}
+
+App::~App() {
+    progress_.cancel = true;
+    if (converter_.joinable()) converter_.join();
+    RemoveWallpaper();
+    theApp = nullptr;
+}
+
+// Choosing and converting
+
+void App::ChooseVideo() {
+    if (busy_ || !converted_) return;
+    busy_ = true;
+    const std::wstring video = dialogs::ChooseVideo(settings_.video);
+    busy_ = false;
+    if (!video.empty()) Use(video, false);
+}
+
+// Plays a video, converting it first when there is no copy for this screen.
+void App::Use(const std::wstring& video, bool quiet) {
+    if (!converted_) return;
+    const SIZE screen = desktop::ScreenSize();
+    const UINT width = static_cast<UINT>(screen.cx);
+    const UINT height = static_cast<UINT>(screen.cy);
+    const std::wstring copy = importer::CopyPath(video, width, height, settings_.fps);
+    if (Exists(copy)) {
+        settings_.video = video;
+        settings_.copy = copy;
+        settings_.Save();
+        if (copy != playing_ || !player_.Running()) Play(copy);
+        return;
+    }
+    if (!Exists(video) && Exists(settings_.copy) && video == settings_.video) {
+        Log(L"The original video is gone; playing the copy made earlier");
+        Play(settings_.copy);
+        return;
+    }
+
+    // Until the new copy is ready, keep showing the one for the old settings.
+    if (!player_.Running() && video == settings_.video && Exists(settings_.copy)) Play(settings_.copy);
+
+    if (converter_.joinable()) converter_.join();
+    pendingVideo_ = video;
+    quietly_ = quiet;
+    if (video != settings_.video) playingFps_ = settings_.fps;
+    progress_.percent = 0;
+    progress_.cancel = false;
+    converted_ = false;
+    request_ = {video, copy, width, height, settings_.fps};
+    converter_ = std::thread([this] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        reason_.clear();
+        result_ = importer::Convert(request_, progress_, &reason_);
+        CoUninitialize();
+        converted_ = true;
+        // With a progress dialog open, the result waits until that has closed.
+        if (quietly_) PostMessageW(window_, kConvertedMessage, 0, 0);
+    });
+    UpdateTrayTip();
+    if (!quiet) {
+        busy_ = true;
+        dialogs::ShowProgress(video, progress_, converted_);
+        busy_ = false;
+        OnConverted();
+    }
+}
+
+void App::OnConverted() {
+    if (converter_.joinable()) converter_.join();
+    UpdateTrayTip();
+    if (!window_) return;  // the user quit meanwhile
+    if (result_ != importer::Result::Done) {
+        // Stay with the frame rate of the copy that is playing.
+        if (!quietly_ && settings_.fps != playingFps_) {
+            settings_.fps = playingFps_;
+            settings_.Save();
+        }
+        if (result_ == importer::Result::Failed && !quietly_) {
+            dialogs::ShowError(L"This video can't be used", reason_);
+        }
+        return;
+    }
+    settings_.video = pendingVideo_;
+    settings_.copy = request_.target;
+    settings_.Save();
+    Play(request_.target);
+    importer::DeleteOtherCopies(settings_.video);
+}
+
+// Playing
+
+void App::Play(const std::wstring& copy) {
+    player_.Stop();
+    PlaceWallpaper();
+    if (!wallpaper_) return;  // Watch tries again once there is a desktop
+    covered_ = visibility::DesktopIsCovered();
+    UpdatePause();
+    player_.Start(wallpaper_, copy, settings_.decodeOnGpu);
+    playing_ = copy;
+}
+
+void App::PlaceWallpaper() {
+    if (wallpaper_ && IsWindow(wallpaper_) && desktop::Reposition(wallpaper_)) return;
+    RemoveWallpaper();
+    wallpaper_ = desktop::CreateWallpaperWindow(instance_, kWallpaperClass);
+    if (wallpaper_) ShowWindow(wallpaper_, SW_SHOWNOACTIVATE);
+}
+
+void App::RemoveWallpaper() {
+    player_.Stop();
+    if (wallpaper_ && IsWindow(wallpaper_)) DestroyWindow(wallpaper_);
+    wallpaper_ = nullptr;
+}
+
+void App::Watch() {
+    if (!Exists(settings_.copy)) return;
+    if (!desktop::InPlace(wallpaper_)) {
+        const bool existed = wallpaper_ && IsWindow(wallpaper_);
+        if (existed && desktop::Reposition(wallpaper_)) {
+            Log(L"Explorer reordered the desktop; moved back into place");
+        } else {
+            Log(L"The desktop was rebuilt; starting again on the new one");
+            Play(settings_.copy);
+            return;
+        }
+    }
+    covered_ = visibility::DesktopIsCovered();
+    UpdatePause();
+}
+
+void App::UpdatePause() {
+    const wchar_t* reason = settings_.paused                 ? L"paused"
+                            : asleep_                        ? L"paused while the PC sleeps"
+                            : screenOff_                     ? L"paused while the screen is off"
+                            : locked_                        ? L"paused while the PC is locked"
+                            : batterySaver_ || energySaver_  ? L"paused to save battery"
+                            : covered_                       ? L"paused behind your windows"
+                                                             : nullptr;
+    player_.SetPaused(reason != nullptr);
+    if (reason == pauseReason_) return;
+    pauseReason_ = reason;
+    Log(L"Now %s", reason ? reason : L"playing");
+    UpdateTrayTip();
+}
+
+// Tray
+
+void App::ShowTrayIcon() {
+    tray_ = {};
+    tray_.cbSize = sizeof(tray_);
+    tray_.hWnd = window_;
+    tray_.uID = 1;
+    tray_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    tray_.uCallbackMessage = kTrayMessage;
+    tray_.hIcon = static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                                LR_SHARED));
+    wcscpy_s(tray_.szTip, L"Parde");
+    Shell_NotifyIconW(NIM_ADD, &tray_);
+    tray_.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &tray_);
+    UpdateTrayTip();
+}
+
+void App::UpdateTrayTip() {
+    if (!window_) return;
+    const wchar_t* state = !converted_    ? L"preparing your wallpaper"
+                           : pauseReason_ ? pauseReason_
+                           : player_.Running() ? L"playing"
+                                               : L"no video chosen";
+    _snwprintf_s(tray_.szTip, _TRUNCATE, L"Parde: %s", state);
+    tray_.uFlags = NIF_TIP | NIF_SHOWTIP;
+    Shell_NotifyIconW(NIM_MODIFY, &tray_);
+}
+
+void App::ShowMenu(POINT at) {
+    const HMENU menu = CreatePopupMenu();
+    const HMENU rates = CreatePopupMenu();
+    const UINT ready = converted_ && !busy_ ? MF_ENABLED : MF_GRAYED;
+    const auto check = [](bool on) { return on ? MF_CHECKED : MF_UNCHECKED; };
+
+    AppendMenuW(rates, MF_STRING | check(settings_.fps == 20), kFps20, L"20 frames per second (lightest)");
+    AppendMenuW(rates, MF_STRING | check(settings_.fps == 24), kFps24, L"24 frames per second (like a film)");
+    AppendMenuW(rates, MF_STRING | check(settings_.fps == 30), kFps30, L"30 frames per second");
+    AppendMenuW(rates, MF_STRING | check(settings_.fps == 60), kFps60, L"60 frames per second (heaviest)");
+
+    AppendMenuW(menu, MF_STRING | ready, kChoose, L"Choose a video…");
+    AppendMenuW(menu, MF_STRING, kPause, settings_.paused ? L"Resume" : L"Pause");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_POPUP | ready, reinterpret_cast<UINT_PTR>(rates), L"Smoothness");
+    AppendMenuW(menu, MF_STRING | check(!settings_.decodeOnGpu), kDecodeOnCpu, L"Decode on the CPU (uses more power)");
+    AppendMenuW(menu, MF_STRING | check(StartsWithWindows()), kStartWithWindows, L"Start with Windows");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
+    SetMenuDefaultItem(menu, kChoose, FALSE);
+
+    // Without the focus, the menu would not close when the user clicks elsewhere.
+    SetForegroundWindow(window_);
+    const UINT command = static_cast<UINT>(TrackPopupMenuEx(
+        menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, at.x, at.y, window_, nullptr));
+    PostMessageW(window_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if (command) OnCommand(command);
+}
+
+void App::OnCommand(UINT command) {
+    switch (command) {
+        case kChoose:
+            ChooseVideo();
+            break;
+        case kPause:
+            settings_.paused = !settings_.paused;
+            settings_.Save();
+            UpdatePause();
+            break;
+        case kFps20:
+        case kFps24:
+        case kFps30:
+        case kFps60:
+            playingFps_ = settings_.fps;
+            settings_.fps = command == kFps20 ? 20 : command == kFps24 ? 24 : command == kFps30 ? 30 : 60;
+            settings_.Save();
+            if (!settings_.video.empty()) Use(settings_.video, false);
+            break;
+        case kDecodeOnCpu:
+            settings_.decodeOnGpu = !settings_.decodeOnGpu;
+            settings_.Save();
+            if (Exists(settings_.copy)) Play(settings_.copy);
+            break;
+        case kStartWithWindows:
+            SetStartsWithWindows(!StartsWithWindows());
+            break;
+        case kQuit:
+            DestroyWindow(window_);
+            break;
+    }
+}
+
+// Messages
+
+void CALLBACK App::OnWindowEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    // Windows animate for a moment, so look shortly afterwards, and once for a
+    // whole burst of events.
+    if (theApp) SetTimer(theApp->window_, kSoonTimer, 300, nullptr);
+}
+
+LRESULT CALLBACK App::WallpaperProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+LRESULT CALLBACK App::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (theApp && theApp->window_ == window) return theApp->Handle(message, wParam, lParam);
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void App::OnPowerSetting(const POWERBROADCAST_SETTING& setting) {
+    const DWORD value = setting.DataLength >= sizeof(DWORD) ? *reinterpret_cast<const DWORD*>(setting.Data) : 0;
+    if (setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE) screenOff_ = value == 0;
+    if (setting.PowerSetting == kPowerSaving) batterySaver_ = value != 0;
+    if (setting.PowerSetting == kEnergySaver) energySaver_ = value != 0;
+    UpdatePause();
+}
+
+LRESULT App::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == taskbarCreated_) {
+        ShowTrayIcon();
+        SetTimer(window_, kSoonTimer, 1000, nullptr);
+        return 0;
+    }
+    switch (message) {
+        case kTrayMessage:
+            if (LOWORD(lParam) == WM_CONTEXTMENU || LOWORD(lParam) == NIN_SELECT || LOWORD(lParam) == NIN_KEYSELECT) {
+                ShowMenu({GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)});
+            }
+            return 0;
+        case kChooseMessage:
+            ChooseVideo();
+            return 0;
+        case kConvertedMessage:
+            OnConverted();
+            return 0;
+        case WM_COPYDATA: {
+            const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+            if (data->dwData != 1 || busy_ || !converted_) return FALSE;
+            // Answer the sender first: converting can take a while.
+            pendingVideo_.assign(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t));
+            ReplyMessage(TRUE);
+            Use(std::wstring(pendingVideo_), false);
+            return TRUE;
+        }
+        case WM_TIMER:
+            if (wParam != kWatchTimer) KillTimer(window_, wParam);
+            if (wParam == kScreenTimer) {
+                if (!settings_.video.empty()) Use(settings_.video, true);
+            } else {
+                Watch();
+            }
+            return 0;
+        case WM_DISPLAYCHANGE:
+            if (wallpaper_ && IsWindow(wallpaper_)) desktop::Reposition(wallpaper_);
+            // Games change the resolution for a while, so wait before making a
+            // copy for the new one. Until then the old copy is scaled.
+            SetTimer(window_, kScreenTimer, 8000, nullptr);
+            return 0;
+        case WM_WTSSESSION_CHANGE:
+            if (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT) locked_ = true;
+            if (wParam == WTS_SESSION_UNLOCK || wParam == WTS_CONSOLE_CONNECT) locked_ = false;
+            UpdatePause();
+            return 0;
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_POWERSETTINGCHANGE) {
+                OnPowerSetting(*reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam));
+            } else if (wParam == PBT_APMSUSPEND || wParam == PBT_APMRESUMEAUTOMATIC) {
+                asleep_ = wParam == PBT_APMSUSPEND;
+                UpdatePause();
+            }
+            return TRUE;
+        case WM_CLOSE:
+            DestroyWindow(window_);
+            return 0;
+        case WM_ENDSESSION:
+            if (wParam) DestroyWindow(window_);
+            return 0;
+        case WM_DESTROY:
+            progress_.cancel = true;
+            for (HWINEVENTHOOK& hook : hooks_) {
+                if (hook) UnhookWinEvent(hook);
+                hook = nullptr;
+            }
+            for (HPOWERNOTIFY& note : powerNotes_) {
+                if (note) UnregisterPowerSettingNotification(note);
+                note = nullptr;
+            }
+            WTSUnRegisterSessionNotification(window_);
+            Shell_NotifyIconW(NIM_DELETE, &tray_);
+            RemoveWallpaper();
+            window_ = nullptr;
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(window_, message, wParam, lParam);
+}

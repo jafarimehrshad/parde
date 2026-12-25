@@ -1,0 +1,19 @@
+#pragma once
+
+#include "common.h"
+
+// What the user chose, kept in %LOCALAPPDATA%\Parde\settings.ini.
+struct Settings {
+    std::wstring video;  // the file the user picked
+    std::wstring copy;   // the converted copy that was last played
+    UINT fps = 20;
+    bool decodeOnGpu = true;
+    bool paused = false;
+
+    void Load();
+    void Save() const;
+};
+
+// Whether Windows starts Parde when the user signs in.
+bool StartsWithWindows();
+void SetStartsWithWindows(bool on);
