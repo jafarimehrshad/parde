@@ -47,6 +47,7 @@ void Settings::Load() {
     fps = GetPrivateProfileIntW(kSection, L"fps", 20, File().c_str());
     if (fps != 24 && fps != 30 && fps != 60) fps = 20;
     decodeOnGpu = GetPrivateProfileIntW(kSection, L"decode_on_gpu", 1, File().c_str()) != 0;
+    pauseWhenCovered = GetPrivateProfileIntW(kSection, L"pause_when_covered", 1, File().c_str()) != 0;
     paused = GetPrivateProfileIntW(kSection, L"paused", 0, File().c_str()) != 0;
 }
 
@@ -56,6 +57,7 @@ void Settings::Save() const {
     Write(L"copy", copy);
     Write(L"fps", std::to_wstring(fps));
     Write(L"decode_on_gpu", decodeOnGpu ? L"1" : L"0");
+    Write(L"pause_when_covered", pauseWhenCovered ? L"1" : L"0");
     Write(L"paused", paused ? L"1" : L"0");
 }
 

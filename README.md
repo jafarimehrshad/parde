@@ -13,12 +13,13 @@ It is one small program (about 400 KB) with no browser, no .NET and no bundled v
 - **Choose a video…** plays another one.
 - **Pause** stands still until you choose Resume.
 - **Smoothness** sets 20, 24, 30 or 60 frames per second. The cost grows with the number.
+- **Pause when windows cover the desktop** is on at first. Turn it off to keep the video playing behind maximised windows, which costs about as much as playing it in view.
 - **Decode on the CPU** is for PCs whose GPU has trouble with video. It uses more power.
 - **Start with Windows** starts Parde when you sign in.
 
 You can also run `parde.exe "C:\path\video.mp4"` to change the video, and `parde.exe --quit` to stop it.
 
-It stops by itself, using no CPU or GPU, while windows cover the desktop, the PC is locked or asleep, the screen is off, or battery saver is on.
+It stops by itself, using no CPU or GPU, while windows cover the desktop (unless you turn that off), the PC is locked or asleep, the screen is off, or battery saver is on.
 
 ## Why it is light
 

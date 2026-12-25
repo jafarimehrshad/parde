@@ -27,6 +27,7 @@ enum Command : UINT {
     kFps24,
     kFps30,
     kFps60,
+    kPauseWhenCovered,
     kDecodeOnCpu,
     kStartWithWindows,
     kQuit,
@@ -251,7 +252,7 @@ void App::UpdatePause() {
                             : screenOff_                     ? L"paused while the screen is off"
                             : locked_                        ? L"paused while the PC is locked"
                             : batterySaver_ || energySaver_  ? L"paused to save battery"
-                            : covered_                       ? L"paused behind your windows"
+                            : covered_ && settings_.pauseWhenCovered ? L"paused behind your windows"
                                                              : nullptr;
     player_.SetPaused(reason != nullptr);
     if (reason == pauseReason_) return;
@@ -305,6 +306,8 @@ void App::ShowMenu(POINT at) {
     AppendMenuW(menu, MF_STRING, kPause, settings_.paused ? L"Resume" : L"Pause");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_POPUP | ready, reinterpret_cast<UINT_PTR>(rates), L"Smoothness");
+    AppendMenuW(menu, MF_STRING | check(settings_.pauseWhenCovered), kPauseWhenCovered,
+                L"Pause when windows cover the desktop");
     AppendMenuW(menu, MF_STRING | check(!settings_.decodeOnGpu), kDecodeOnCpu, L"Decode on the CPU (uses more power)");
     AppendMenuW(menu, MF_STRING | check(StartsWithWindows()), kStartWithWindows, L"Start with Windows");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -338,6 +341,11 @@ void App::OnCommand(UINT command) {
             settings_.fps = command == kFps20 ? 20 : command == kFps24 ? 24 : command == kFps30 ? 30 : 60;
             settings_.Save();
             if (!settings_.video.empty()) Use(settings_.video, false);
+            break;
+        case kPauseWhenCovered:
+            settings_.pauseWhenCovered = !settings_.pauseWhenCovered;
+            settings_.Save();
+            Watch();
             break;
         case kDecodeOnCpu:
             settings_.decodeOnGpu = !settings_.decodeOnGpu;

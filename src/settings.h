@@ -8,6 +8,7 @@ struct Settings {
     std::wstring copy;   // the converted copy that was last played
     UINT fps = 20;
     bool decodeOnGpu = true;
+    bool pauseWhenCovered = true;  // stop while other windows hide the desktop
     bool paused = false;
 
     void Load();
