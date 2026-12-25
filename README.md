@@ -6,7 +6,7 @@ It is one small program (about 400 KB) with no browser, no .NET and no bundled v
 
 ## Use it
 
-1. Run `parde.exe`. The first time, it asks for a video.
+1. [Download `parde.exe`](https://github.com/jafarimehrshad/parde/releases/latest/download/parde.exe), put it in a folder where it can stay, and run it. The first time, it asks for a video. The program isn't signed, so if Windows shows a warning, choose **More info**, then **Run anyway**.
 2. It makes a small copy that fits your screen, which takes a few seconds and happens once for each video. Your own file is never changed.
 3. From then on, use the curtain icon in the notification area:
 
@@ -55,3 +55,7 @@ The result is `build\parde.exe`, which needs no other files. To see what it cost
 - `desktop` – the window behind the icons
 - `visibility` – whether the desktop can be seen
 - `graphics`, `settings`, `dialogs`, `common` – shared parts
+
+## Licence
+
+[MIT](LICENSE)
