@@ -30,6 +30,20 @@ It stops by itself, using no CPU or GPU, while windows cover the desktop (unless
 
 The rest of the cost is Windows redrawing the desktop for each frame. Parde can't avoid that part, and fewer frames per second is what lowers it.
 
+## Compared with Lively
+
+[Lively Wallpaper](https://github.com/rocksdanister/lively) plays the original file as it is, while Parde plays its small copy. Both were given the same 4K, 60 fps video on the same laptop:
+
+| Intel GPU engine | Parde | Lively | Lively playing Parde's copy |
+|---|---|---|---|
+| 3D | 4.5% | 91% | 8.6% |
+| Video decoding | 4.4% | 22% | 3.0% |
+| Video processing | 3.9% | 0% | 0% |
+
+Most of the difference comes from the copy: it is 1080p at 20 fps, so there is far less to decode and draw. That is also the trade-off. Lively's picture is smoother and a little sharper, and it can show web pages and interactive wallpapers, which Parde can't.
+
+These are averages of two 30-second runs each, with the desktop in view. They count the app and Windows' desktop compositor together. The laptop has Intel UHD Graphics (i7-12650H) and a 1080p, 144 Hz screen, and Lively was version 2.1.0.8 using its mpv player with hardware decoding. A smaller video or another GPU will give different numbers.
+
 ## Build it
 
 You need CMake, Ninja and a recent MinGW-w64 GCC, such as [WinLibs](https://winlibs.com).
