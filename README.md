@@ -34,6 +34,7 @@ One 400 KB file. Nothing to install.
 - 🪶 **Tiny.** No browser, no .NET and no bundled video player.
 - 🎬 **Any video Windows can open.** Give it a 4K file and it makes a light copy. Yours is never changed.
 - ⏸️ **Knows when to stop.** It pauses when windows cover the desktop, the PC is locked or asleep, the screen is off, or battery saver is on.
+- 🖼️ **Fits any screen.** Fill, fit, stretch or crop, at no extra cost while it plays.
 - 🎚️ **Your choice of smoothness.** 20, 24, 30 or 60 frames per second.
 - 💻 **Kind to laptops.** It only uses the GPU your screen is wired to, so the second one can rest.
 - 🔒 **Private.** It never goes online.
@@ -54,9 +55,21 @@ One 400 KB file. Nothing to install.
 | 🎬 | **Choose a video…** | play another one |
 | ⏯️ | **Pause** / **Resume** | stop and start the video yourself |
 | 🎚️ | **Smoothness** | set the frames per second. More frames cost more. |
+| 🖼️ | **Layout** | choose how the video sits on the screen, as shown below |
 | 🪟 | **Pause when windows cover the desktop** | save power behind maximised windows. It is on at first. |
 | 🔧 | **Decode on the CPU** | get around a GPU that has trouble with video. It uses more power. |
 | 🌅 | **Start with Windows** | have it ready when you sign in |
+
+### Layouts
+
+They matter when a video and your screen differ in shape or size.
+
+| Layout | Covers the screen | Keeps its shape | What you see |
+|---|:---:|:---:|---|
+| **Fill** (at first) | ✅ | ✅ | the edges that don't fit are cut off |
+| **Fit** | with black bars | ✅ | the whole video |
+| **Stretch** | ✅ | ❌ | the whole video, squeezed or widened |
+| **Crop** | if the video is large enough | ✅ | the middle of the video at its original size |
 
 <details>
 <summary>⌨️ <b>From the command line</b></summary>

@@ -27,6 +27,10 @@ enum Command : UINT {
     kFps24,
     kFps30,
     kFps60,
+    kFill,  // in the order of importer::Layout
+    kFit,
+    kStretch,
+    kCrop,
     kPauseWhenCovered,
     kDecodeOnCpu,
     kStartWithWindows,
@@ -86,6 +90,7 @@ bool App::Start(const std::wstring& video) {
     if (!window_) return false;
 
     settings_.Load();
+    RememberPlayingSettings();
     ShowTrayIcon();
     WTSRegisterSessionNotification(window_, NOTIFY_FOR_THIS_SESSION);
     const GUID* const notes[] = {&GUID_CONSOLE_DISPLAY_STATE, &kPowerSaving, &kEnergySaver};
@@ -140,11 +145,12 @@ void App::Use(const std::wstring& video, bool quiet) {
     const SIZE screen = desktop::ScreenSize();
     const UINT width = static_cast<UINT>(screen.cx);
     const UINT height = static_cast<UINT>(screen.cy);
-    const std::wstring copy = importer::CopyPath(video, width, height, settings_.fps);
+    const std::wstring copy = importer::CopyPath(video, width, height, settings_.fps, settings_.layout);
     if (Exists(copy)) {
         settings_.video = video;
         settings_.copy = copy;
         settings_.Save();
+        RememberPlayingSettings();
         if (copy != playing_ || !player_.Running()) Play(copy);
         return;
     }
@@ -160,11 +166,10 @@ void App::Use(const std::wstring& video, bool quiet) {
     if (converter_.joinable()) converter_.join();
     pendingVideo_ = video;
     quietly_ = quiet;
-    if (video != settings_.video) playingFps_ = settings_.fps;
     progress_.percent = 0;
     progress_.cancel = false;
     converted_ = false;
-    request_ = {video, copy, width, height, settings_.fps};
+    request_ = {video, copy, width, height, settings_.fps, settings_.layout};
     converter_ = std::thread([this] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         reason_.clear();
@@ -183,16 +188,36 @@ void App::Use(const std::wstring& video, bool quiet) {
     }
 }
 
+// Applies a changed frame rate or layout to the video that is playing.
+void App::Reconvert() {
+    settings_.Save();
+    if (settings_.video.empty()) return;
+    if (!Exists(settings_.video)) {
+        KeepPlayingSettings();
+        dialogs::ShowError(L"This can't be changed now", L"The original video file is no longer there.");
+        return;
+    }
+    Use(settings_.video, false);
+}
+
+void App::RememberPlayingSettings() {
+    playingFps_ = settings_.fps;
+    playingLayout_ = settings_.layout;
+}
+
+// Goes back to the settings of the copy that is playing.
+void App::KeepPlayingSettings() {
+    settings_.fps = playingFps_;
+    settings_.layout = playingLayout_;
+    settings_.Save();
+}
+
 void App::OnConverted() {
     if (converter_.joinable()) converter_.join();
     UpdateTrayTip();
     if (!window_) return;  // the user quit meanwhile
     if (result_ != importer::Result::Done) {
-        // Stay with the frame rate of the copy that is playing.
-        if (!quietly_ && settings_.fps != playingFps_) {
-            settings_.fps = playingFps_;
-            settings_.Save();
-        }
+        if (!quietly_) KeepPlayingSettings();
         if (result_ == importer::Result::Failed && !quietly_) {
             dialogs::ShowError(L"This video can't be used", reason_);
         }
@@ -201,6 +226,7 @@ void App::OnConverted() {
     settings_.video = pendingVideo_;
     settings_.copy = request_.target;
     settings_.Save();
+    RememberPlayingSettings();
     Play(request_.target);
     importer::DeleteOtherCopies(settings_.video);
 }
@@ -294,6 +320,7 @@ void App::UpdateTrayTip() {
 void App::ShowMenu(POINT at) {
     const HMENU menu = CreatePopupMenu();
     const HMENU rates = CreatePopupMenu();
+    const HMENU layouts = CreatePopupMenu();
     const UINT ready = converted_ && !busy_ ? MF_ENABLED : MF_GRAYED;
     const auto check = [](bool on) { return on ? MF_CHECKED : MF_UNCHECKED; };
 
@@ -302,10 +329,18 @@ void App::ShowMenu(POINT at) {
     AppendMenuW(rates, MF_STRING | check(settings_.fps == 30), kFps30, L"30 frames per second");
     AppendMenuW(rates, MF_STRING | check(settings_.fps == 60), kFps60, L"60 frames per second (heaviest)");
 
+    constexpr const wchar_t* kLayouts[] = {L"Fill the screen (cuts off what doesn't fit)", L"Fit the whole video (black bars)",
+                                           L"Stretch to the screen (changes its shape)",
+                                           L"Crop to the middle (original size)"};
+    for (UINT i = 0; i < ARRAYSIZE(kLayouts); ++i) {
+        AppendMenuW(layouts, MF_STRING | check(static_cast<UINT>(settings_.layout) == i), kFill + i, kLayouts[i]);
+    }
+
     AppendMenuW(menu, MF_STRING | ready, kChoose, L"Choose a video…");
     AppendMenuW(menu, MF_STRING, kPause, settings_.paused ? L"Resume" : L"Pause");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_POPUP | ready, reinterpret_cast<UINT_PTR>(rates), L"Smoothness");
+    AppendMenuW(menu, MF_POPUP | ready, reinterpret_cast<UINT_PTR>(layouts), L"Layout");
     AppendMenuW(menu, MF_STRING | check(settings_.pauseWhenCovered), kPauseWhenCovered,
                 L"Pause when windows cover the desktop");
     AppendMenuW(menu, MF_STRING | check(!settings_.decodeOnGpu), kDecodeOnCpu, L"Decode on the CPU (uses more power)");
@@ -337,10 +372,15 @@ void App::OnCommand(UINT command) {
         case kFps24:
         case kFps30:
         case kFps60:
-            playingFps_ = settings_.fps;
             settings_.fps = command == kFps20 ? 20 : command == kFps24 ? 24 : command == kFps30 ? 30 : 60;
-            settings_.Save();
-            if (!settings_.video.empty()) Use(settings_.video, false);
+            Reconvert();
+            break;
+        case kFill:
+        case kFit:
+        case kStretch:
+        case kCrop:
+            settings_.layout = static_cast<importer::Layout>(command - kFill);
+            Reconvert();
             break;
         case kPauseWhenCovered:
             settings_.pauseWhenCovered = !settings_.pauseWhenCovered;

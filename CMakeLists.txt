@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(parde VERSION 1.0.0 LANGUAGES CXX RC)
+project(parde VERSION 1.1.0 LANGUAGES CXX RC)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)

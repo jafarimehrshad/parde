@@ -152,10 +152,48 @@ HRESULT OpenSource(const std::wstring& path, ID3D11Device* device, Source& sourc
     return hr;
 }
 
+// Which part of the video goes where on the screen.
+struct Placement {
+    RECT source;
+    RECT target;
+};
+
+// The middle of an area, with even edges because colour is stored for 2x2 pixels.
+RECT Middle(UINT areaWidth, UINT areaHeight, UINT width, UINT height) {
+    width = std::clamp(width & ~1u, 2u, areaWidth);
+    height = std::clamp(height & ~1u, 2u, areaHeight);
+    const LONG left = static_cast<LONG>((areaWidth - width) / 2 & ~1u);
+    const LONG top = static_cast<LONG>((areaHeight - height) / 2 & ~1u);
+    return {left, top, left + static_cast<LONG>(width), top + static_cast<LONG>(height)};
+}
+
+Placement Place(importer::Layout layout, UINT width, UINT height, UINT screenWidth, UINT screenHeight) {
+    const RECT video{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    const RECT screen{0, 0, static_cast<LONG>(screenWidth), static_cast<LONG>(screenHeight)};
+    switch (layout) {
+        case importer::Layout::Fit: {
+            const double scale = std::min(double(screenWidth) / width, double(screenHeight) / height);
+            return {video, Middle(screenWidth, screenHeight, static_cast<UINT>(width * scale + 0.5),
+                                  static_cast<UINT>(height * scale + 0.5))};
+        }
+        case importer::Layout::Stretch:
+            return {video, screen};
+        case importer::Layout::Crop: {
+            const UINT shownWidth = std::min(width, screenWidth);
+            const UINT shownHeight = std::min(height, screenHeight);
+            return {Middle(width, height, shownWidth, shownHeight),
+                    Middle(screenWidth, screenHeight, shownWidth, shownHeight)};
+        }
+        default:
+            return {graphics::CropToFill(width, height, screenWidth, screenHeight), screen};
+    }
+}
+
 // Crops, scales and recolours decoded frames on the GPU's video hardware.
 class Scaler {
 public:
-    HRESULT Open(ID3D11Device* device, ID3D11DeviceContext* context, const Source& source, UINT width, UINT height);
+    HRESULT Open(ID3D11Device* device, ID3D11DeviceContext* context, const Source& source, UINT width, UINT height,
+                 importer::Layout layout);
     // Writes one NV12 frame of width x height, without padding.
     HRESULT Run(IMFSample* frame, const Source& source, BYTE* pixels);
 
@@ -177,7 +215,7 @@ private:
 };
 
 HRESULT Scaler::Open(ID3D11Device* device, ID3D11DeviceContext* context, const Source& source, UINT width,
-                     UINT height) {
+                     UINT height, importer::Layout layout) {
     device_ = device;
     context_ = context;
     width_ = width;
@@ -213,17 +251,20 @@ HRESULT Scaler::Open(ID3D11Device* device, ID3D11DeviceContext* context, const S
     }
     if (FAILED(hr)) return hr;
 
-    // Work out the crop for the picture as it is seen, then turn it back.
+    // Work out the place for the picture as it is seen, then turn it back.
     const bool sideways = source.rotation == 90 || source.rotation == 270;
-    RECT crop = sideways ? graphics::CropToFill(source.height, source.width, width, height)
-                         : graphics::CropToFill(source.width, source.height, width, height);
-    if (sideways) crop = {crop.top, crop.left, crop.bottom, crop.right};
-    const RECT target{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    auto [part, place] = sideways ? Place(layout, source.height, source.width, width, height)
+                                  : Place(layout, source.width, source.height, width, height);
+    if (sideways) part = {part.top, part.left, part.bottom, part.right};
+    const RECT whole{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     videoContext_->VideoProcessorSetStreamFrameFormat(processor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     videoContext_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), 0, FALSE);
-    videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &crop);
-    videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &target);
-    videoContext_->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &target);
+    videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &part);
+    videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &place);
+    videoContext_->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &whole);
+    D3D11_VIDEO_COLOR black{};
+    black.RGBA = {0.0f, 0.0f, 0.0f, 1.0f};
+    videoContext_->VideoProcessorSetOutputBackgroundColor(processor_.Get(), FALSE, &black);
     if (source.rotation) {
         const auto turn = static_cast<D3D11_VIDEO_PROCESSOR_ROTATION>(source.rotation / 90);
         videoContext_->VideoProcessorSetStreamRotation(processor_.Get(), 0, TRUE, turn);
@@ -466,7 +507,7 @@ HRESULT Job::Run() {
         while (current && middle() < until) {
             if (!ready) {
                 scaler_ = Scaler();
-                hr = scaler_.Open(device.Get(), context.Get(), source_, width_, height_);
+                hr = scaler_.Open(device.Get(), context.Get(), source_, width_, height_, request_.layout);
                 if (SUCCEEDED(hr) && !writer_) {
                     hr = OpenWriter(part_, width_, height_, rate_, rateScale_, &writer_, &stream_);
                 }
@@ -518,9 +559,12 @@ std::wstring NameOf(const std::wstring& source) {
 
 }  // namespace
 
-std::wstring importer::CopyPath(const std::wstring& source, UINT width, UINT height, UINT fps) {
+std::wstring importer::CopyPath(const std::wstring& source, UINT width, UINT height, UINT fps,
+                                Layout layout) {
+    constexpr const wchar_t* kLayouts[] = {L"", L"_fit", L"_stretch", L"_crop"};
     wchar_t name[96];
-    _snwprintf_s(name, _TRUNCATE, L"\\%s_%ux%u_%u.mp4", NameOf(source).c_str(), width, height, fps);
+    _snwprintf_s(name, _TRUNCATE, L"\\%s_%ux%u_%u%s.mp4", NameOf(source).c_str(), width, height, fps,
+                 kLayouts[static_cast<UINT>(layout)]);
     return CopiesFolder() + name;
 }
 

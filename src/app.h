@@ -30,6 +30,9 @@ private:
     void OnPowerSetting(const POWERBROADCAST_SETTING& setting);
 
     // Playing
+    void Reconvert();
+    void RememberPlayingSettings();
+    void KeepPlayingSettings();
     void Use(const std::wstring& video, bool quiet);
     void OnConverted();
     void Play(const std::wstring& copy);
@@ -66,6 +69,7 @@ private:
     std::wstring pendingVideo_;
     bool quietly_ = false;
     UINT playingFps_ = 20;
+    importer::Layout playingLayout_ = importer::Layout::Fill;
     bool busy_ = false;  // a dialog is open
 
     // Reasons to stand still
