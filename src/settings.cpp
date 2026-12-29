@@ -75,6 +75,14 @@ std::wstring RunCommand() {
     return L"\"" + std::wstring(path, length) + L"\"";
 }
 
+// The part of a Screen::id that names the model, as in "\\\\?\\DISPLAY#GSM5CD6#". It
+// is empty when Windows did not say which monitor it is.
+std::wstring ModelOf(const std::wstring& id) {
+    const size_t start = id.find(L'#');
+    const size_t end = start == std::wstring::npos ? start : id.find(L'#', start + 1);
+    return end == std::wstring::npos ? std::wstring() : id.substr(0, end + 1);
+}
+
 }  // namespace
 
 void Settings::Load() {
@@ -103,16 +111,49 @@ Wallpaper* Settings::Find(const Screen& screen) {
     return screen.main ? &main : nullptr;
 }
 
-void Settings::Choose(const Screen& screen, const Wallpaper& wallpaper, const std::vector<Screen>& connected) {
-    if (!screen.main || !own.empty()) {
-        // From now on the screens differ, so the main one must keep what it shows
-        // even if another one becomes the main screen.
-        for (const Screen& other : connected) {
-            if (other.main && !main.video.empty()) own.try_emplace(other.id, main);
+void Settings::Choose(const std::wstring& id, const Wallpaper& wallpaper, const std::vector<Screen>& connected) {
+    bool isMain = false;
+    for (const Screen& screen : connected) isMain |= screen.main && screen.id == id;
+    if (!isMain || !own.empty()) {
+        // From now on the screens differ, so the main one must keep what it shows, or
+        // that it shows nothing, even if another one becomes the main screen.
+        for (const Screen& screen : connected) {
+            if (screen.main) own.try_emplace(screen.id, main);
         }
-        own[screen.id] = wallpaper;
+        own[id] = wallpaper;
     }
-    if (screen.main) main = wallpaper;
+    if (isMain) main = wallpaper;
+}
+
+void Settings::UseCopy(const Screen& screen, const std::wstring& copy) {
+    Wallpaper* chosen = Find(screen);
+    if (!chosen || chosen->copy == copy) return;
+    chosen->copy = copy;
+    // The main entry is often about the same video, and would keep the old copy.
+    if (main.video == chosen->video) main.copy = copy;
+    Save();
+}
+
+void Settings::Recognise(const std::vector<Screen>& connected) {
+    const auto isConnected = [&](const std::wstring& id) {
+        for (const Screen& screen : connected) {
+            if (screen.id == id) return true;
+        }
+        return false;
+    };
+    for (const Screen& screen : connected) {
+        const std::wstring model = ModelOf(screen.id);
+        if (model.empty() || own.count(screen.id)) continue;
+        for (const auto& [id, wallpaper] : own) {
+            if (ModelOf(id) != model || isConnected(id)) continue;
+            Log(L"Recognised a monitor that was plugged in somewhere else before");
+            WritePrivateProfileStringW(id.c_str(), nullptr, nullptr, File().c_str());
+            own[screen.id] = Wallpaper(wallpaper);
+            own.erase(std::wstring(id));
+            Save();
+            break;
+        }
+    }
 }
 
 std::vector<std::wstring> Settings::Copies() const {

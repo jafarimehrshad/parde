@@ -17,7 +17,7 @@ constexpr wchar_t kWallpaperClass[] = L"PardeWallpaper";
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kConvertedMessage = WM_APP + 2;
 constexpr UINT kChooseMessage = WM_APP + 3;  // wParam: the number of the screen
-constexpr UINT kUseMessage = WM_APP + 4;     // the same, for askedVideo_
+constexpr UINT kUseMessage = WM_APP + 4;     // there is something in asked_
 
 constexpr UINT_PTR kWatchTimer = 1;    // once a second
 constexpr UINT_PTR kSoonTimer = 2;     // right after a window changed
@@ -158,7 +158,8 @@ bool App::Start(const std::wstring& video, UINT screen) {
         UseVideo(screen, video);
         Refresh(true);
     } else if (screen > 1 || (settings_.main.video.empty() && settings_.own.empty())) {
-        PostMessageW(window_, kChooseMessage, screen, 0);
+        asked_.emplace_back(screen, L"");
+        PostMessageW(window_, kUseMessage, 0, 0);
     }
     return true;
 }
@@ -212,6 +213,15 @@ void App::UseVideo(UINT number, const std::wstring& video) {
     Change(screen, std::move(wanted));
 }
 
+// Does the next thing in asked_, unless something else is going on. Then Watch's
+// timer comes back to it.
+void App::UseAsked() {
+    if (busy_ || !converted_ || asked_.empty()) return;
+    const auto [number, video] = std::move(asked_.front());
+    asked_.erase(asked_.begin());
+    UseVideo(number, video);
+}
+
 // Gives a screen what the user asked for: another video, another frame rate or
 // layout for the same one, or nothing. What it had stays until that is ready.
 void App::Change(const Screen& screen, Wallpaper wanted) {
@@ -224,7 +234,7 @@ void App::Change(const Screen& screen, Wallpaper wanted) {
             return;
         }
     }
-    settings_.Choose(screen, wanted, Connected());
+    settings_.Choose(screen.id, wanted, Connected());
     settings_.Save();
     Refresh(true);
 }
@@ -232,6 +242,9 @@ void App::Change(const Screen& screen, Wallpaper wanted) {
 // Makes the copy that a screen needs. OnConverted follows when that has ended.
 void App::Convert(const Screen& screen, const Wallpaper& wallpaper, bool quiet) {
     if (converter_.joinable()) converter_.join();
+    // Once is enough, even if the video changes meanwhile: it can be a file that is
+    // still growing.
+    for (const auto& wall : walls_) wall->tried |= wall->screen.id == screen.id;
     pendingScreen_ = screen;
     pending_ = wallpaper;
     quietly_ = quiet;
@@ -265,13 +278,12 @@ void App::OnConverted() {
     const bool done = result_ == importer::Result::Done;
     if (done && !quietly_) {
         pending_.copy = request_.target;
-        settings_.Choose(pendingScreen_, pending_, Connected());
+        settings_.Choose(pendingScreen_.id, pending_, Connected());
         settings_.Save();
-    } else if (!done && quietly_) {
-        for (const auto& wall : walls_) {
-            if (wall->screen.id == pendingScreen_.id) wall->refused = request_.target;
-        }
-    } else if (result_ == importer::Result::Failed) {
+    } else if (done) {
+        const Wallpaper* chosen = settings_.Find(pendingScreen_);
+        if (chosen && chosen->video == pending_.video) settings_.UseCopy(pendingScreen_, request_.target);
+    } else if (result_ == importer::Result::Failed && !quietly_) {
         dialogs::ShowError(L"This video can't be used", reason_);
     }
     Refresh(true);  // plays the new copy, and starts on the next one if a screen needs it
@@ -295,6 +307,11 @@ void App::Wall::Clear() {
 // Brings the list of walls up to date with the connected screens. A screen that
 // is still there keeps playing. Refresh has to follow.
 void App::FindScreens() {
+    const auto mainGpu = [](const std::vector<std::unique_ptr<Wall>>& list) {
+        const LUID gpu = list.empty() ? LUID{} : list.front()->screen.adapter;
+        return int64_t(gpu.HighPart) << 32 | gpu.LowPart;
+    };
+    const int64_t gpuBefore = mainGpu(walls_);
     std::vector<std::unique_ptr<Wall>> walls;
     for (Screen& screen : screens::List()) {
         const auto known = std::find_if(walls_.begin(), walls_.end(),
@@ -305,13 +322,15 @@ void App::FindScreens() {
             Log(L"Screen %zu%s: %ux%u at %ld,%ld", walls.size(), screen.main ? L" (main)" : L"", screen.Width(),
                 screen.Height(), screen.area.left, screen.area.top);
         }
-        // How pictures are shown depends on which GPU has the main screen.
-        if (before.main != screen.main) walls.back()->player.Stop();
         before = std::move(screen);
     }
     walls_.swap(walls);
     walls.clear();  // what is left had its screen unplugged
+    settings_.Recognise(Connected());
+    // How pictures are shown depends on which GPU has the main screen.
+    const bool startAgain = mainGpu(walls_) != gpuBefore;
     for (const auto& wall : walls_) {
+        if (startAgain) wall->player.Stop();
         if (wall->window && IsWindow(wall->window)) desktop::Reposition(wall->window, wall->screen.area);
     }
 }
@@ -331,21 +350,12 @@ void App::Show(Wall& wall, bool convert) {
         wall.Clear();
         return;
     }
-    const std::wstring copy = CopyFor(wall.screen, *chosen);
-    if (Exists(copy)) {
-        if (chosen->copy != copy) {
-            chosen->copy = copy;
-            // The main entry is often about the same video, and would keep the old copy.
-            if (settings_.main.video == chosen->video) settings_.main.copy = copy;
-            settings_.Save();
-        }
-        if (copy != wall.playing || !wall.player.Running()) Play(wall, copy);
-        return;
-    }
-
+    const std::wstring wanted = CopyFor(wall.screen, *chosen);
+    const bool ready = Exists(wanted);
+    if (ready) settings_.UseCopy(wall.screen, wanted);
     // Until there is a copy for this size, the last one is scaled.
-    if (!wall.player.Running() && Exists(chosen->copy)) Play(wall, chosen->copy);
-    if (!convert || busy_ || !converted_ || copy == wall.refused) return;
+    if ((chosen->copy != wall.playing || !wall.player.Running()) && Exists(chosen->copy)) Play(wall, chosen->copy);
+    if (ready || !convert || busy_ || !converted_ || wall.tried) return;
     if (!Exists(chosen->video)) {
         Log(L"The original video is gone; %s",
             wall.player.Running() ? L"playing the copy made earlier" : L"there is no copy");
@@ -608,17 +618,18 @@ LRESULT App::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             UseVideo(std::max<UINT>(static_cast<UINT>(wParam), 1), L"");
             return 0;
         case kUseMessage:
-            UseVideo(static_cast<UINT>(wParam), std::wstring(askedVideo_));
+            UseAsked();
             return 0;
         case kConvertedMessage:
             if (converted_) OnConverted();
             return 0;
         case WM_COPYDATA: {
             const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
-            if (data->cbData < sizeof(wchar_t) || busy_ || !converted_) return FALSE;
+            if (data->cbData < sizeof(wchar_t)) return FALSE;
             // Answer the sender first: converting can take a while.
-            askedVideo_.assign(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t));
-            PostMessageW(window_, kUseMessage, data->dwData, 0);
+            asked_.emplace_back(static_cast<UINT>(data->dwData),
+                                std::wstring(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t)));
+            PostMessageW(window_, kUseMessage, 0, 0);
             return TRUE;
         }
         case WM_TIMER:
@@ -631,10 +642,12 @@ LRESULT App::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                     SetTimer(window_, kSettledTimer, kSettledDelay, nullptr);
                     return 0;
                 }
-                for (const auto& wall : walls_) wall->refused.clear();
+                FindScreens();  // Windows can't always name a screen that was just plugged in
+                for (const auto& wall : walls_) wall->tried = false;
                 Refresh(true);
             } else {
                 Watch();
+                if (wParam == kWatchTimer) UseAsked();
             }
             return 0;
         case WM_DISPLAYCHANGE:

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // The tray icon and everything that decides what plays where and when.
@@ -33,7 +34,7 @@ private:
         HWND window = nullptr;
         Player player;
         std::wstring playing;  // the copy it was last given
-        std::wstring refused;  // a copy that could not be made
+        bool tried = false;    // to make a copy, since the screens last changed
         bool covered = false;
 
         ~Wall() { Clear(); }
@@ -49,6 +50,7 @@ private:
     // Choosing and converting
     void ChooseVideo(const Screen& screen);
     void UseVideo(UINT number, const std::wstring& video);
+    void UseAsked();
     void Change(const Screen& screen, Wallpaper wanted);
     void Convert(const Screen& screen, const Wallpaper& wallpaper, bool quiet);
     void OnConverted();
@@ -95,8 +97,11 @@ private:
     Screen pendingScreen_;
     Wallpaper pending_;
     bool quietly_ = false;
-    bool busy_ = false;         // a dialog is open
-    std::wstring askedVideo_;   // from the command line of another Parde
+    bool busy_ = false;  // a dialog is open
+
+    // What the command line asked for: a screen's number and a video, or none to
+    // let the user pick one. It waits here while Parde is busy.
+    std::vector<std::pair<UINT, std::wstring>> asked_;
 
     // Reasons to stand still
     bool locked_ = false;

@@ -13,7 +13,7 @@
 
 ### [⬇️ Download parde.exe](https://github.com/jafarimehrshad/parde/releases/latest/download/parde.exe)
 
-One 460 KB file. Nothing to install.
+One 470 KB file. Nothing to install.
 
 [Get started](#-get-started) · [Parde or Lively?](#%EF%B8%8F-parde-or-lively) · [How it works](#-why-it-is-so-light) · [Build it](#%EF%B8%8F-build-it)
 

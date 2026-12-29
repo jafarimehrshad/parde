@@ -35,8 +35,16 @@ struct Settings {
     // Where the choice for a screen is kept, or null when there is none.
     Wallpaper* Find(const Screen& screen);
 
-    // Remembers the user's choice for one of the connected screens.
-    void Choose(const Screen& screen, const Wallpaper& wallpaper, const std::vector<Screen>& connected);
+    // Remembers the user's choice for the screen with this Screen::id. Which screens
+    // are connected can have changed since the user was asked.
+    void Choose(const std::wstring& id, const Wallpaper& wallpaper, const std::vector<Screen>& connected);
+
+    // Remembers a new copy of the video that a screen already has.
+    void UseCopy(const Screen& screen, const std::wstring& copy);
+
+    // A monitor gets another Screen::id when it is plugged in somewhere else. This
+    // hands it what was chosen for a monitor of the same model that is not connected.
+    void Recognise(const std::vector<Screen>& connected);
 
     // The copies that all of this refers to.
     std::vector<std::wstring> Copies() const;
