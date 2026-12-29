@@ -3,6 +3,7 @@
 #include "common.h"
 
 #include <atomic>
+#include <vector>
 
 // Converts a video once into a small copy that is cheap to play for ever: the
 // size of the screen, a modest frame rate, no sound, and encoded so that
@@ -20,9 +21,10 @@ enum class Layout : UINT {
 struct Request {
     std::wstring source;
     std::wstring target;
-    UINT width = 0;   // of the screen
+    std::wstring screen;  // its Screen::id: the GPU it is wired to does the work
+    UINT width = 0;       // of the screen
     UINT height = 0;
-    UINT fps = 24;    // at most; a slower video keeps its own rate
+    UINT fps = 24;        // at most; a slower video keeps its own rate
     Layout layout = Layout::Fill;
 };
 
@@ -41,7 +43,7 @@ Result Convert(const Request& request, Progress& progress, std::wstring* reason)
 // video, the screen, the frame rate or the layout changes.
 std::wstring CopyPath(const std::wstring& source, UINT width, UINT height, UINT fps, Layout layout);
 
-// Deletes converted copies of every video except this one.
-void DeleteOtherCopies(const std::wstring& source);
+// Deletes the converted copies of every video that none of these is a copy of.
+void DeleteOtherCopies(const std::vector<std::wstring>& inUse);
 
 }  // namespace importer

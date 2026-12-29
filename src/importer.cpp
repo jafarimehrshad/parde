@@ -451,7 +451,7 @@ HRESULT Job::Write(IMFSample* frame) {
 HRESULT Job::Run() {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    if (!graphics::OpenDisplayGpu(&device, &context)) return E_FAIL;
+    if (!graphics::OpenDisplayGpu(request_.screen, &device, &context)) return E_FAIL;
     HRESULT hr = OpenSource(request_.source, device.Get(), source_);
     if (FAILED(hr)) return hr;
 
@@ -541,6 +541,8 @@ std::wstring CopiesFolder() {
     return folder;
 }
 
+constexpr size_t kNameLength = 16;
+
 // Names a video by its path, size and date, so a replaced file is noticed.
 std::wstring NameOf(const std::wstring& source) {
     uint64_t hash = 0xcbf29ce484222325ull;
@@ -568,16 +570,22 @@ std::wstring importer::CopyPath(const std::wstring& source, UINT width, UINT hei
     return CopiesFolder() + name;
 }
 
-void importer::DeleteOtherCopies(const std::wstring& source) {
+void importer::DeleteOtherCopies(const std::vector<std::wstring>& inUse) {
     const std::wstring folder = CopiesFolder();
-    const std::wstring keep = NameOf(source);
+    // Go by the names of the copies: a video itself can be on a drive that is not
+    // connected now.
+    const auto isInUse = [&](const wchar_t* name) {
+        for (const std::wstring& copy : inUse) {
+            if (_wcsnicmp(copy.c_str() + copy.find_last_of(L'\\') + 1, name, kNameLength) == 0) return true;
+        }
+        return false;
+    };
+
     WIN32_FIND_DATAW found{};
     HANDLE search = FindFirstFileW((folder + L"\\*.mp4*").c_str(), &found);
     if (search == INVALID_HANDLE_VALUE) return;
     do {
-        if (std::wstring(found.cFileName).compare(0, keep.size(), keep) != 0) {
-            DeleteFileW((folder + L"\\" + found.cFileName).c_str());
-        }
+        if (!isInUse(found.cFileName)) DeleteFileW((folder + L"\\" + found.cFileName).c_str());
     } while (FindNextFileW(search, &found));
     FindClose(search);
 }

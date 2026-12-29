@@ -1,5 +1,7 @@
 #include "graphics.h"
 
+#include "screens.h"
+
 #include <d3d10.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
@@ -10,32 +12,22 @@ namespace {
 
 bool SameLuid(const LUID& a, const LUID& b) { return a.LowPart == b.LowPart && a.HighPart == b.HighPart; }
 
-// The adapter that drives the primary screen, from the display configuration.
-bool FindDisplayAdapter(LUID* found) {
-    UINT32 pathCount = 0, modeCount = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) return false;
-    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
-    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) !=
-        ERROR_SUCCESS) {
-        return false;
+// The adapter that drives a screen. One that was unplugged a moment ago counts
+// as the main screen.
+bool FindDisplayAdapter(const std::wstring& id, LUID* found) {
+    const std::vector<Screen> list = screens::List();
+    if (list.empty()) return false;
+    *found = list.front().adapter;
+    for (const Screen& screen : list) {
+        if (screen.id == id) *found = screen.adapter;
     }
-    for (UINT32 i = 0; i < pathCount; ++i) {
-        const UINT32 index = paths[i].sourceInfo.modeInfoIdx;
-        if (index >= modeCount || modes[index].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) continue;
-        // The primary screen is the one at the origin of the desktop.
-        const POINTL position = modes[index].sourceMode.position;
-        if (position.x != 0 || position.y != 0) continue;
-        *found = paths[i].sourceInfo.adapterId;
-        return true;
-    }
-    return false;
+    return true;
 }
 
-ComPtr<IDXGIAdapter> DisplayAdapter() {
+ComPtr<IDXGIAdapter> DisplayAdapter(const std::wstring& screen) {
     LUID wanted{};
     ComPtr<IDXGIFactory1> factory;
-    if (!FindDisplayAdapter(&wanted) || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return nullptr;
+    if (!FindDisplayAdapter(screen, &wanted) || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return nullptr;
     ComPtr<IDXGIAdapter> adapter;
     for (UINT i = 0; factory->EnumAdapters(i, &adapter) == S_OK; ++i, adapter.Reset()) {
         DXGI_ADAPTER_DESC about{};
@@ -46,8 +38,9 @@ ComPtr<IDXGIAdapter> DisplayAdapter() {
 
 }  // namespace
 
-bool graphics::OpenDisplayGpu(ComPtr<ID3D11Device>* device, ComPtr<ID3D11DeviceContext>* context) {
-    const ComPtr<IDXGIAdapter> adapter = DisplayAdapter();
+bool graphics::OpenDisplayGpu(const std::wstring& screen, ComPtr<ID3D11Device>* device,
+                              ComPtr<ID3D11DeviceContext>* context) {
+    const ComPtr<IDXGIAdapter> adapter = DisplayAdapter(screen);
     const D3D_DRIVER_TYPE type = adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
     const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT |
                        D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;

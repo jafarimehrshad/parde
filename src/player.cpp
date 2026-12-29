@@ -29,10 +29,10 @@ Player::~Player() {
     CloseHandle(wake_);
 }
 
-void Player::Start(HWND window, const std::wstring& clip, bool decodeOnGpu) {
+void Player::Start(HWND window, const std::wstring& screen, const std::wstring& clip, bool decodeOnGpu) {
     Stop();
     quit_ = false;
-    thread_ = std::thread(&Player::Run, this, window, clip, decodeOnGpu);
+    thread_ = std::thread(&Player::Run, this, window, screen, clip, decodeOnGpu);
 }
 
 void Player::Stop() {
@@ -57,11 +57,11 @@ bool Player::SleepUntil(int64_t qpc) {
     return WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0;
 }
 
-void Player::Run(HWND window, std::wstring clip, bool decodeOnGpu) {
+void Player::Run(HWND window, std::wstring screen, std::wstring clip, bool decodeOnGpu) {
     SetThreadDescription(GetCurrentThread(), L"Parde player");
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     while (!quit_) {
-        if (Play(window, clip, decodeOnGpu) == Outcome::Stopped) break;
+        if (Play(window, screen, clip, decodeOnGpu) == Outcome::Stopped) break;
         // The graphics driver was reset, or the desktop is being rebuilt.
         if (!IsWindow(window)) break;
         WaitForSingleObject(wake_, 3000);
@@ -69,12 +69,13 @@ void Player::Run(HWND window, std::wstring clip, bool decodeOnGpu) {
     CoUninitialize();
 }
 
-Player::Outcome Player::Play(HWND window, const std::wstring& path, bool decodeOnGpu) {
+Player::Outcome Player::Play(HWND window, const std::wstring& screen, const std::wstring& path,
+                             bool decodeOnGpu) {
     Clip clip;
     Presenter presenter;
     Decoder decoder;  // goes first, as it uses the presenter's GPU
     if (!clip.Open(path)) return Outcome::Failed;
-    if (!presenter.Open(window)) return Outcome::Failed;
+    if (!presenter.Open(window, screen)) return Outcome::Failed;
     if (!decoder.Open(clip, decodeOnGpu ? presenter.Device() : nullptr)) return Outcome::Failed;
     Log(L"Playing, decoding on the %s", decodeOnGpu ? L"GPU" : L"CPU");
 
