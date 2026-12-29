@@ -9,19 +9,16 @@
 // change again.
 namespace desktop {
 
-// Creates a window that fills the primary screen behind the desktop icons.
-// Returns null when Explorer's desktop is not there yet.
-HWND CreateWallpaperWindow(HINSTANCE instance, const wchar_t* className);
+// Creates a window that fills a screen, given by its place on the desktop,
+// behind the desktop icons. Returns null when Explorer's desktop is not there yet.
+HWND CreateWallpaperWindow(HINSTANCE instance, const wchar_t* className, const RECT& screen);
 
 // Puts the window back in its place after the screen changed. Returns false when
 // the desktop was rebuilt and a new window is needed.
-bool Reposition(HWND window);
+bool Reposition(HWND window, const RECT& screen);
 
-// Whether the window is still between the wallpaper and the icons. Explorer can
-// reorder its layers or rebuild them at any time.
-bool InPlace(HWND window);
-
-// The size of the primary screen in real pixels.
-SIZE ScreenSize();
+// Whether the window still fills the screen and is between the wallpaper and the
+// icons. Explorer can move, reorder or rebuild its layers at any time.
+bool InPlace(HWND window, const RECT& screen);
 
 }  // namespace desktop

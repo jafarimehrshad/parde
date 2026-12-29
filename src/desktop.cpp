@@ -43,22 +43,24 @@ Layer FindLayer() {
     return {};
 }
 
-RECT PrimaryScreenIn(HWND parent) {
-    const POINT origin{0, 0};
-    MONITORINFO info{sizeof(info)};
-    GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info);
-    RECT area = info.rcMonitor;
-    MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&area), 2);
-    return area;
+RECT PlaceIn(HWND parent, RECT screen) {
+    MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&screen), 2);
+    return screen;
+}
+
+bool IsOurs(HWND window) {
+    DWORD process = 0;
+    GetWindowThreadProcessId(window, &process);
+    return process == GetCurrentProcessId();
 }
 
 }  // namespace
 
-HWND desktop::CreateWallpaperWindow(HINSTANCE instance, const wchar_t* className) {
+HWND desktop::CreateWallpaperWindow(HINSTANCE instance, const wchar_t* className, const RECT& screen) {
     const Layer layer = FindLayer();
     if (!layer.parent) return nullptr;
 
-    const RECT area = PrimaryScreenIn(layer.parent);
+    const RECT area = PlaceIn(layer.parent, screen);
     // The window has no surface of its own: the compositor shows the video in it.
     HWND window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, className,
                                   L"Parde", WS_CHILD | WS_CLIPSIBLINGS | WS_DISABLED, area.left, area.top,
@@ -68,28 +70,27 @@ HWND desktop::CreateWallpaperWindow(HINSTANCE instance, const wchar_t* className
         Log(L"Creating the wallpaper window failed: %lu", GetLastError());
         return nullptr;
     }
-    Reposition(window);
+    Reposition(window, screen);
     return window;
 }
 
-bool desktop::Reposition(HWND window) {
+bool desktop::Reposition(HWND window, const RECT& screen) {
     const Layer layer = FindLayer();
     if (!layer.parent || GetAncestor(window, GA_PARENT) != layer.parent) return false;
-    const RECT area = PrimaryScreenIn(layer.parent);
+    const RECT area = PlaceIn(layer.parent, screen);
     SetWindowPos(window, layer.above, area.left, area.top, area.right - area.left, area.bottom - area.top,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     return true;
 }
 
-bool desktop::InPlace(HWND window) {
-    if (!IsWindow(window)) return false;
+bool desktop::InPlace(HWND window, const RECT& screen) {
+    RECT area{};
+    if (!IsWindow(window) || !GetWindowRect(window, &area) || !EqualRect(&area, &screen)) return false;
     HWND parent = GetAncestor(window, GA_PARENT);
     HWND icons = FindWindowExW(parent, nullptr, L"SHELLDLL_DefView", nullptr);
-    return !icons || GetWindow(window, GW_HWNDPREV) == icons;
-}
-
-SIZE desktop::ScreenSize() {
-    MONITORINFO info{sizeof(info)};
-    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &info);
-    return {info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top};
+    if (!icons) return true;
+    // Only the windows of other screens may come between this one and the icons.
+    HWND above = GetWindow(window, GW_HWNDPREV);
+    while (above && above != icons && IsOurs(above)) above = GetWindow(above, GW_HWNDPREV);
+    return above == icons;
 }

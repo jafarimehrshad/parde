@@ -11,7 +11,8 @@ public:
     Player();
     ~Player();
 
-    void Start(HWND window, const std::wstring& clip, bool decodeOnGpu);
+    // `screen` is the Screen::id of the one the window is on.
+    void Start(HWND window, const std::wstring& screen, const std::wstring& clip, bool decodeOnGpu);
     void Stop();
 
     // A paused player leaves its last picture on the screen and sleeps.
@@ -22,8 +23,8 @@ public:
 private:
     enum class Outcome { Stopped, Failed };
 
-    void Run(HWND window, std::wstring clip, bool decodeOnGpu);
-    Outcome Play(HWND window, const std::wstring& clip, bool decodeOnGpu);
+    void Run(HWND window, std::wstring screen, std::wstring clip, bool decodeOnGpu);
+    Outcome Play(HWND window, const std::wstring& screen, const std::wstring& clip, bool decodeOnGpu);
     bool SleepUntil(int64_t qpc);  // false when woken early by a command
 
     std::thread thread_;

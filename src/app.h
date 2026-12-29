@@ -3,41 +3,61 @@
 #include "common.h"
 #include "importer.h"
 #include "player.h"
+#include "screens.h"
 #include "settings.h"
 
 #include <shellapi.h>
 
 #include <atomic>
+#include <memory>
 #include <thread>
+#include <vector>
 
-// The tray icon and everything that decides what plays and when.
+// The tray icon and everything that decides what plays where and when.
 class App {
 public:
     explicit App(HINSTANCE instance) : instance_(instance) {}
     ~App();
 
-    bool Start(const std::wstring& video);
+    // Screens are numbered from 1, as in the menu.
+    bool Start(const std::wstring& video, UINT screen);
     int Run();
 
     // Hands a command to a Parde that is already running.
-    static bool Forward(const std::wstring& video, bool quit);
+    static bool Forward(const std::wstring& video, UINT screen, bool quit);
 
 private:
+    // A connected screen and what plays on it.
+    struct Wall {
+        Screen screen;
+        HWND window = nullptr;
+        Player player;
+        std::wstring playing;  // the copy it was last given
+        std::wstring refused;  // a copy that could not be made
+        bool covered = false;
+
+        ~Wall() { Clear(); }
+        void Clear();
+    };
+
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK WallpaperProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     static void CALLBACK OnWindowEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     LRESULT Handle(UINT message, WPARAM wParam, LPARAM lParam);
     void OnPowerSetting(const POWERBROADCAST_SETTING& setting);
 
-    // Playing
-    void Reconvert();
-    void RememberPlayingSettings();
-    void KeepPlayingSettings();
-    void Use(const std::wstring& video, bool quiet);
+    // Choosing and converting
+    void ChooseVideo(const Screen& screen);
+    void UseVideo(UINT number, const std::wstring& video);
+    void Change(const Screen& screen, Wallpaper wanted);
+    void Convert(const Screen& screen, const Wallpaper& wallpaper, bool quiet);
     void OnConverted();
-    void Play(const std::wstring& copy);
-    void PlaceWallpaper();
-    void RemoveWallpaper();
+
+    // Playing
+    void FindScreens();
+    void Refresh(bool convert);
+    void Show(Wall& wall, bool convert);
+    void Play(Wall& wall, const std::wstring& copy);
     void Watch();
     void UpdatePause();
 
@@ -46,34 +66,39 @@ private:
     void UpdateTrayTip();
     void ShowMenu(POINT at);
     void OnCommand(UINT command);
-    void ChooseVideo();
+    void OnScreenCommand(const Screen& screen, UINT command);
+
+    std::vector<Screen> Connected() const;
+    std::wstring NameOf(const Screen& screen) const;
+    Wallpaper ChoiceFor(const Screen& screen);
 
     HINSTANCE instance_;
     HWND window_ = nullptr;
-    HWND wallpaper_ = nullptr;
     HWINEVENTHOOK hooks_[2] = {};
     HPOWERNOTIFY powerNotes_[3] = {};
     UINT taskbarCreated_ = 0;
     NOTIFYICONDATAW tray_{};
 
     Settings settings_;
-    Player player_;
-    std::wstring playing_;  // the copy it was last given
+    // In the order of the menu. Only FindScreens changes the list, and it runs from
+    // the message loop alone. Dialogs and menus have such a loop too, so nothing
+    // may hold on to a Wall while one is open.
+    std::vector<std::unique_ptr<Wall>> walls_;
 
+    // One copy is made at a time.
     std::thread converter_;
     importer::Request request_;
     importer::Progress progress_;
     std::atomic<bool> converted_{true};
     importer::Result result_ = importer::Result::Done;
     std::wstring reason_;
-    std::wstring pendingVideo_;
+    Screen pendingScreen_;
+    Wallpaper pending_;
     bool quietly_ = false;
-    UINT playingFps_ = 20;
-    importer::Layout playingLayout_ = importer::Layout::Fill;
-    bool busy_ = false;  // a dialog is open
+    bool busy_ = false;         // a dialog is open
+    std::wstring askedVideo_;   // from the command line of another Parde
 
     // Reasons to stand still
-    bool covered_ = false;
     bool locked_ = false;
     bool screenOff_ = false;
     bool asleep_ = false;

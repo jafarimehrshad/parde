@@ -13,7 +13,7 @@
 
 ### [⬇️ Download parde.exe](https://github.com/jafarimehrshad/parde/releases/latest/download/parde.exe)
 
-One 400 KB file. Nothing to install.
+One 460 KB file. Nothing to install.
 
 [Get started](#-get-started) · [Parde or Lively?](#%EF%B8%8F-parde-or-lively) · [How it works](#-why-it-is-so-light) · [Build it](#%EF%B8%8F-build-it)
 
@@ -35,8 +35,9 @@ One 400 KB file. Nothing to install.
 - 🎬 **Any video Windows can open.** Give it a 4K file and it makes a light copy. Yours is never changed.
 - ⏸️ **Knows when to stop.** It pauses when windows cover the desktop, the PC is locked or asleep, the screen is off, or battery saver is on.
 - 🖼️ **Fits any screen.** Fill, fit, stretch or crop, at no extra cost while it plays.
+- 🖥️ **A video for each screen.** Every monitor can have its own, and gets it back after it was unplugged.
 - 🎚️ **Your choice of smoothness.** 20, 24, 30 or 60 frames per second.
-- 💻 **Kind to laptops.** It only uses the GPU your screen is wired to, so the second one can rest.
+- 💻 **Kind to laptops.** It only uses the GPU a screen is wired to, so one without a screen can rest.
 - 🔒 **Private.** It never goes online.
 
 ## 🚀 Get started
@@ -60,9 +61,17 @@ One 400 KB file. Nothing to install.
 | 🔧 | **Decode on the CPU** | get around a GPU that has trouble with video. It uses more power. |
 | 🌅 | **Start with Windows** | have it ready when you sign in |
 
+### Several screens
+
+With more than one screen, the menu starts with a list of them, such as *Screen 1: DELL U2720Q (main)* and *Screen 2: Built-in*. Each has its own **Choose a video…**, **Smoothness** and **Layout**, and **Remove the video** to leave it empty.
+
+- **At first, only the main screen plays,** whichever one that is. Once you choose a video for another screen, each screen keeps its own.
+- **Windows that cover one screen** pause that one. The others play on.
+- **Each screen that plays** adds to the cost. It adds more when the screens are wired to different GPUs: Windows then puts the picture together on the main screen's GPU and carries it over, so both have work to do.
+
 ### Layouts
 
-They matter when a video and your screen differ in shape or size.
+They matter when a video and your screen differ in shape or size. Each screen can have its own.
 
 | Layout | Covers the screen | Keeps its shape | What you see |
 |---|:---:|:---:|---|
@@ -75,8 +84,9 @@ They matter when a video and your screen differ in shape or size.
 <summary>⌨️ <b>From the command line</b></summary>
 
 ```
-parde.exe "C:\path\video.mp4"    change the video
-parde.exe --quit                 stop Parde
+parde.exe "C:\path\video.mp4"                change the video
+parde.exe --screen 2 "C:\path\video.mp4"     change it on the second screen in the menu
+parde.exe --quit                             stop Parde
 ```
 
 </details>
@@ -90,12 +100,12 @@ parde.exe --quit                 stop Parde
 | Video wallpapers | ✅ | ✅ |
 | Web pages and interactive wallpapers | ❌ | ✅ |
 | Sound | ❌ | ✅ |
-| Several screens | ❌ primary only | ✅ |
+| Several screens | ✅ | ✅ |
 | Plays the original at full quality | ❌ a lighter copy | ✅ |
 | **Busiest GPU engine** | **4.5%** | 91% |
 | **CPU** | **0.06%** | 0.8% |
 | **Memory** | **about 90 MB** | about 570 MB |
-| **Size on disk** | **0.4 MB**, plus the copy | about 700 MB |
+| **Size on disk** | **0.5 MB**, plus the copies | about 700 MB |
 
 **Why such a gap?** Lively was playing the 4K original at 60 fps, and Parde its own 1080p copy at 20 fps. So Lively's picture is smoother and a little sharper. When Lively played Parde's copy, it needed 8.6%.
 
@@ -129,7 +139,7 @@ flowchart LR
 ```
 
 - **A copy made for your screen.** A 4K video at 60 fps has 12 times more pixels per second than a 1080p screen shows at 20 fps. Parde does that reduction once, not for ever.
-- **Nothing is drawn.** The GPU's video engine decodes each frame, and Windows' desktop compositor is handed that same memory. There is no shader.
+- **Nothing is drawn.** The GPU's video engine decodes each frame, and Windows' desktop compositor is handed that same memory. There is no shader. Only a screen on another GPU than the main one needs a copy of each frame, because Windows insists on it.
 - **No disk reads.** Copies up to 200 MB play from memory.
 
 The rest of the cost is Windows redrawing the desktop for each frame. Parde can't avoid that part, and fewer frames per second is what lowers it.
@@ -155,8 +165,9 @@ The result is `build\parde.exe`, which needs no other files.
 | `app` | the tray icon, and what plays when |
 | `importer` | makes the copy |
 | `clip`, `decoder`, `presenter`, `player` | read, decode, show and time the frames |
-| `desktop` | the window behind the icons |
-| `visibility` | whether the desktop can be seen |
+| `screens` | which screens there are |
+| `desktop` | the windows behind the icons |
+| `visibility` | whether a screen's desktop can be seen |
 | `graphics`, `settings`, `dialogs`, `common` | shared parts |
 
 </details>

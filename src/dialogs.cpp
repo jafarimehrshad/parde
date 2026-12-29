@@ -38,7 +38,7 @@ HRESULT CALLBACK OnProgress(HWND dialog, UINT message, WPARAM wParam, LPARAM, LO
 
 }  // namespace
 
-std::wstring dialogs::ChooseVideo(const std::wstring& current) {
+std::wstring dialogs::ChooseVideo(const std::wstring& title, const std::wstring& current) {
     ComPtr<IFileOpenDialog> dialog;
     if (Failed(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)),
                L"Opening the file picker")) {
@@ -47,7 +47,7 @@ std::wstring dialogs::ChooseVideo(const std::wstring& current) {
     const COMDLG_FILTERSPEC types[] = {{L"Videos", L"*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv"},
                                        {L"All files", L"*.*"}};
     dialog->SetFileTypes(ARRAYSIZE(types), types);
-    dialog->SetTitle(L"Choose a video for your desktop");
+    dialog->SetTitle(title.c_str());
     dialog->SetOkButtonLabel(L"Use as wallpaper");
     FILEOPENDIALOGOPTIONS options = 0;
     dialog->GetOptions(&options);

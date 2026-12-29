@@ -2,8 +2,6 @@
 
 #include <dwmapi.h>
 
-#include <vector>
-
 namespace {
 
 // A sliver of wallpaper beside a maximised window is not worth playing for.
@@ -56,14 +54,15 @@ int64_t AreaOf(HRGN region) {
 
 }  // namespace
 
-bool visibility::DesktopIsCovered() {
-    MONITORINFO info{sizeof(info)};
-    if (!GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &info)) return false;
+std::vector<RECT> visibility::OpaqueWindows() {
     std::vector<RECT> windows;
     windows.reserve(16);
     EnumWindows(Collect, reinterpret_cast<LPARAM>(&windows));
+    return windows;
+}
 
-    const HRGN left = CreateRectRgnIndirect(&info.rcMonitor);
+bool visibility::IsCovered(const RECT& screen, const std::vector<RECT>& windows) {
+    const HRGN left = CreateRectRgnIndirect(&screen);
     const HRGN piece = CreateRectRgn(0, 0, 0, 0);
     for (const RECT& window : windows) {
         SetRectRgn(piece, window.left, window.top, window.right, window.bottom);
@@ -73,7 +72,6 @@ bool visibility::DesktopIsCovered() {
     DeleteObject(piece);
     DeleteObject(left);
 
-    const RECT& screen = info.rcMonitor;
     const int64_t whole = int64_t(screen.right - screen.left) * (screen.bottom - screen.top);
     return visible * kVisibleShare < whole;
 }

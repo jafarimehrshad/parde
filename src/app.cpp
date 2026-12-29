@@ -7,6 +7,8 @@
 #include <windowsx.h>
 #include <wtsapi32.h>
 
+#include <algorithm>
+
 namespace {
 
 constexpr wchar_t kAppClass[] = L"PardeApp";
@@ -14,15 +16,29 @@ constexpr wchar_t kWallpaperClass[] = L"PardeWallpaper";
 
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kConvertedMessage = WM_APP + 2;
-constexpr UINT kChooseMessage = WM_APP + 3;
+constexpr UINT kChooseMessage = WM_APP + 3;  // wParam: the number of the screen
+constexpr UINT kUseMessage = WM_APP + 4;     // the same, for askedVideo_
 
 constexpr UINT_PTR kWatchTimer = 1;    // once a second
 constexpr UINT_PTR kSoonTimer = 2;     // right after a window changed
-constexpr UINT_PTR kScreenTimer = 3;   // once a new resolution has settled
+constexpr UINT_PTR kScreensTimer = 3;  // right after the screens changed
+constexpr UINT_PTR kSettledTimer = 4;  // once a new resolution has settled
+constexpr UINT kSettledDelay = 8000;
 
 enum Command : UINT {
-    kChoose = 100,
-    kPause,
+    kPause = 100,
+    kPauseWhenCovered,
+    kDecodeOnCpu,
+    kStartWithWindows,
+    kQuit,
+};
+
+// From here on, each screen has kPerScreen commands.
+constexpr UINT kScreens = 1000;
+
+enum ScreenCommand : UINT {
+    kChoose,
+    kRemove,
     kFps20,
     kFps24,
     kFps30,
@@ -31,10 +47,7 @@ enum Command : UINT {
     kFit,
     kStretch,
     kCrop,
-    kPauseWhenCovered,
-    kDecodeOnCpu,
-    kStartWithWindows,
-    kQuit,
+    kPerScreen,
 };
 
 // Missing from the MinGW headers.
@@ -47,11 +60,47 @@ bool Exists(const std::wstring& path) {
     return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+std::wstring CopyFor(const Screen& screen, const Wallpaper& wallpaper) {
+    return importer::CopyPath(wallpaper.video, screen.Width(), screen.Height(), wallpaper.fps, wallpaper.layout);
+}
+
+UINT Check(bool on) { return on ? MF_CHECKED : MF_UNCHECKED; }
+
+// Adds the submenus with a screen's frame rate and layout.
+void AddQuality(HMENU menu, UINT firstCommand, const Wallpaper& wallpaper, UINT state) {
+    const HMENU rates = CreatePopupMenu();
+    const auto addRate = [&](UINT fps, UINT command, const wchar_t* text) {
+        AppendMenuW(rates, MF_STRING | Check(wallpaper.fps == fps), firstCommand + command, text);
+    };
+    addRate(20, kFps20, L"20 frames per second (lightest)");
+    addRate(24, kFps24, L"24 frames per second (like a film)");
+    addRate(30, kFps30, L"30 frames per second");
+    addRate(60, kFps60, L"60 frames per second (heaviest)");
+
+    constexpr const wchar_t* kLayouts[] = {L"Fill the screen (cuts off what doesn't fit)", L"Fit the whole video (black bars)",
+                                           L"Stretch to the screen (changes its shape)",
+                                           L"Crop to the middle (original size)"};
+    const HMENU layouts = CreatePopupMenu();
+    for (UINT i = 0; i < ARRAYSIZE(kLayouts); ++i) {
+        AppendMenuW(layouts, MF_STRING | Check(static_cast<UINT>(wallpaper.layout) == i), firstCommand + kFill + i,
+                    kLayouts[i]);
+    }
+
+    AppendMenuW(menu, MF_POPUP | state, reinterpret_cast<UINT_PTR>(rates), L"Smoothness");
+    AppendMenuW(menu, MF_POPUP | state, reinterpret_cast<UINT_PTR>(layouts), L"Layout");
+}
+
+// Menus underline the letter after an ampersand, unless there are two.
+std::wstring ForMenu(std::wstring text) {
+    for (size_t at = 0; (at = text.find(L'&', at)) != std::wstring::npos; at += 2) text.insert(at, 1, L'&');
+    return text;
+}
+
 }  // namespace
 
 // Starting and stopping
 
-bool App::Forward(const std::wstring& video, bool quit) {
+bool App::Forward(const std::wstring& video, UINT screen, bool quit) {
     HWND running = FindWindowW(kAppClass, nullptr);
     if (!running) return false;
     DWORD process = 0;
@@ -60,15 +109,16 @@ bool App::Forward(const std::wstring& video, bool quit) {
     if (quit) {
         PostMessageW(running, WM_CLOSE, 0, 0);
     } else if (video.empty()) {
-        PostMessageW(running, kChooseMessage, 0, 0);
+        PostMessageW(running, kChooseMessage, screen, 0);
     } else {
-        COPYDATASTRUCT data{1, static_cast<DWORD>(video.size() * sizeof(wchar_t)), const_cast<wchar_t*>(video.data())};
+        COPYDATASTRUCT data{screen, static_cast<DWORD>(video.size() * sizeof(wchar_t)),
+                            const_cast<wchar_t*>(video.data())};
         SendMessageW(running, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data));
     }
     return true;
 }
 
-bool App::Start(const std::wstring& video) {
+bool App::Start(const std::wstring& video, UINT screen) {
     theApp = this;
 
     WNDCLASSW appClass{};
@@ -90,7 +140,6 @@ bool App::Start(const std::wstring& video) {
     if (!window_) return false;
 
     settings_.Load();
-    RememberPlayingSettings();
     ShowTrayIcon();
     WTSRegisterSessionNotification(window_, NOTIFY_FOR_THIS_SESSION);
     const GUID* const notes[] = {&GUID_CONSOLE_DISPLAY_STATE, &kPowerSaving, &kEnergySaver};
@@ -103,12 +152,13 @@ bool App::Start(const std::wstring& video) {
                                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     SetCoalescableTimer(window_, kWatchTimer, 1000, nullptr, 250);
 
+    FindScreens();
+    Refresh(video.empty());
     if (!video.empty()) {
-        Use(video, false);
-    } else if (settings_.video.empty()) {
-        PostMessageW(window_, kChooseMessage, 0, 0);
-    } else {
-        Use(settings_.video, true);
+        UseVideo(screen, video);
+        Refresh(true);
+    } else if (screen > 1 || (settings_.main.video.empty() && settings_.own.empty())) {
+        PostMessageW(window_, kChooseMessage, screen, 0);
     }
     return true;
 }
@@ -125,51 +175,71 @@ int App::Run() {
 App::~App() {
     progress_.cancel = true;
     if (converter_.joinable()) converter_.join();
-    RemoveWallpaper();
+    walls_.clear();
     theApp = nullptr;
 }
 
 // Choosing and converting
 
-void App::ChooseVideo() {
+void App::ChooseVideo(const Screen& screen) {
     if (busy_ || !converted_) return;
+    Wallpaper wanted = ChoiceFor(screen);
     busy_ = true;
-    const std::wstring video = dialogs::ChooseVideo(settings_.video);
+    const std::wstring video =
+        dialogs::ChooseVideo(L"Choose a video for " + (walls_.size() > 1 ? NameOf(screen) : L"your desktop"),
+                             wanted.video.empty() ? settings_.main.video : wanted.video);
     busy_ = false;
-    if (!video.empty()) Use(video, false);
+    if (video.empty()) return;
+    wanted.video = video;
+    Change(screen, std::move(wanted));
 }
 
-// Plays a video, converting it first when there is no copy for this screen.
-void App::Use(const std::wstring& video, bool quiet) {
-    if (!converted_) return;
-    const SIZE screen = desktop::ScreenSize();
-    const UINT width = static_cast<UINT>(screen.cx);
-    const UINT height = static_cast<UINT>(screen.cy);
-    const std::wstring copy = importer::CopyPath(video, width, height, settings_.fps, settings_.layout);
-    if (Exists(copy)) {
-        settings_.video = video;
-        settings_.copy = copy;
-        settings_.Save();
-        RememberPlayingSettings();
-        if (copy != playing_ || !player_.Running()) Play(copy);
+// Plays a video on the screen with this number, or lets the user pick one.
+void App::UseVideo(UINT number, const std::wstring& video) {
+    if (busy_ || !converted_) return;
+    if (number < 1 || number > walls_.size()) {
+        dialogs::ShowError(L"There is no screen " + std::to_wstring(number),
+                           L"The menu of the curtain icon, near the clock, shows the number of each screen.");
         return;
     }
-    if (!Exists(video) && Exists(settings_.copy) && video == settings_.video) {
-        Log(L"The original video is gone; playing the copy made earlier");
-        Play(settings_.copy);
+    const Screen screen = walls_[number - 1]->screen;
+    if (video.empty()) {
+        ChooseVideo(screen);
         return;
     }
+    Wallpaper wanted = ChoiceFor(screen);
+    wanted.video = video;
+    Change(screen, std::move(wanted));
+}
 
-    // Until the new copy is ready, keep showing the one for the old settings.
-    if (!player_.Running() && video == settings_.video && Exists(settings_.copy)) Play(settings_.copy);
+// Gives a screen what the user asked for: another video, another frame rate or
+// layout for the same one, or nothing. What it had stays until that is ready.
+void App::Change(const Screen& screen, Wallpaper wanted) {
+    if (busy_ || !converted_) return;
+    wanted.copy.clear();
+    if (!wanted.video.empty()) {
+        wanted.copy = CopyFor(screen, wanted);
+        if (!Exists(wanted.copy)) {
+            Convert(screen, wanted, false);
+            return;
+        }
+    }
+    settings_.Choose(screen, wanted, Connected());
+    settings_.Save();
+    Refresh(true);
+}
 
+// Makes the copy that a screen needs. OnConverted follows when that has ended.
+void App::Convert(const Screen& screen, const Wallpaper& wallpaper, bool quiet) {
     if (converter_.joinable()) converter_.join();
-    pendingVideo_ = video;
+    pendingScreen_ = screen;
+    pending_ = wallpaper;
     quietly_ = quiet;
     progress_.percent = 0;
     progress_.cancel = false;
     converted_ = false;
-    request_ = {video, copy, width, height, settings_.fps, settings_.layout};
+    request_ = {wallpaper.video, CopyFor(screen, wallpaper), screen.id, screen.Width(), screen.Height(),
+                wallpaper.fps,   wallpaper.layout};
     converter_ = std::thread([this] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         reason_.clear();
@@ -182,105 +252,157 @@ void App::Use(const std::wstring& video, bool quiet) {
     UpdateTrayTip();
     if (!quiet) {
         busy_ = true;
-        dialogs::ShowProgress(video, progress_, converted_);
+        dialogs::ShowProgress(request_.source, progress_, converted_);
         busy_ = false;
         OnConverted();
     }
-}
-
-// Applies a changed frame rate or layout to the video that is playing.
-void App::Reconvert() {
-    settings_.Save();
-    if (settings_.video.empty()) return;
-    if (!Exists(settings_.video)) {
-        KeepPlayingSettings();
-        dialogs::ShowError(L"This can't be changed now", L"The original video file is no longer there.");
-        return;
-    }
-    Use(settings_.video, false);
-}
-
-void App::RememberPlayingSettings() {
-    playingFps_ = settings_.fps;
-    playingLayout_ = settings_.layout;
-}
-
-// Goes back to the settings of the copy that is playing.
-void App::KeepPlayingSettings() {
-    settings_.fps = playingFps_;
-    settings_.layout = playingLayout_;
-    settings_.Save();
 }
 
 void App::OnConverted() {
     if (converter_.joinable()) converter_.join();
     UpdateTrayTip();
     if (!window_) return;  // the user quit meanwhile
-    if (result_ != importer::Result::Done) {
-        if (!quietly_) KeepPlayingSettings();
-        if (result_ == importer::Result::Failed && !quietly_) {
-            dialogs::ShowError(L"This video can't be used", reason_);
+    const bool done = result_ == importer::Result::Done;
+    if (done && !quietly_) {
+        pending_.copy = request_.target;
+        settings_.Choose(pendingScreen_, pending_, Connected());
+        settings_.Save();
+    } else if (!done && quietly_) {
+        for (const auto& wall : walls_) {
+            if (wall->screen.id == pendingScreen_.id) wall->refused = request_.target;
         }
-        return;
+    } else if (result_ == importer::Result::Failed) {
+        dialogs::ShowError(L"This video can't be used", reason_);
     }
-    settings_.video = pendingVideo_;
-    settings_.copy = request_.target;
-    settings_.Save();
-    RememberPlayingSettings();
-    Play(request_.target);
-    importer::DeleteOtherCopies(settings_.video);
+    Refresh(true);  // plays the new copy, and starts on the next one if a screen needs it
+    if (done) {
+        std::vector<std::wstring> inUse = settings_.Copies();
+        inUse.push_back(request_.target);
+        importer::DeleteOtherCopies(inUse);
+    }
 }
 
 // Playing
 
-void App::Play(const std::wstring& copy) {
-    player_.Stop();
-    PlaceWallpaper();
-    if (!wallpaper_) return;  // Watch tries again once there is a desktop
-    covered_ = visibility::DesktopIsCovered();
+void App::Wall::Clear() {
+    player.Stop();
+    if (window && IsWindow(window)) DestroyWindow(window);
+    window = nullptr;
+    playing.clear();
+    covered = false;
+}
+
+// Brings the list of walls up to date with the connected screens. A screen that
+// is still there keeps playing. Refresh has to follow.
+void App::FindScreens() {
+    std::vector<std::unique_ptr<Wall>> walls;
+    for (Screen& screen : screens::List()) {
+        const auto known = std::find_if(walls_.begin(), walls_.end(),
+                                        [&](const auto& wall) { return wall && wall->screen.id == screen.id; });
+        walls.push_back(known != walls_.end() ? std::move(*known) : std::make_unique<Wall>());
+        Screen& before = walls.back()->screen;
+        if (!EqualRect(&before.area, &screen.area) || before.main != screen.main) {
+            Log(L"Screen %zu%s: %ux%u at %ld,%ld", walls.size(), screen.main ? L" (main)" : L"", screen.Width(),
+                screen.Height(), screen.area.left, screen.area.top);
+        }
+        // How pictures are shown depends on which GPU has the main screen.
+        if (before.main != screen.main) walls.back()->player.Stop();
+        before = std::move(screen);
+    }
+    walls_.swap(walls);
+    walls.clear();  // what is left had its screen unplugged
+    for (const auto& wall : walls_) {
+        if (wall->window && IsWindow(wall->window)) desktop::Reposition(wall->window, wall->screen.area);
+    }
+}
+
+// Makes every screen play what was chosen for it. Without `convert`, screens that
+// need a new copy keep the old one for now.
+void App::Refresh(bool convert) {
+    if (!window_) return;  // the user quit while a dialog was open
+    for (const auto& wall : walls_) Show(*wall, convert);
     UpdatePause();
-    player_.Start(wallpaper_, copy, settings_.decodeOnGpu);
-    playing_ = copy;
+    UpdateTrayTip();
 }
 
-void App::PlaceWallpaper() {
-    if (wallpaper_ && IsWindow(wallpaper_) && desktop::Reposition(wallpaper_)) return;
-    RemoveWallpaper();
-    wallpaper_ = desktop::CreateWallpaperWindow(instance_, kWallpaperClass);
-    if (wallpaper_) ShowWindow(wallpaper_, SW_SHOWNOACTIVATE);
+void App::Show(Wall& wall, bool convert) {
+    Wallpaper* chosen = settings_.Find(wall.screen);
+    if (!chosen || chosen->video.empty()) {
+        wall.Clear();
+        return;
+    }
+    const std::wstring copy = CopyFor(wall.screen, *chosen);
+    if (Exists(copy)) {
+        if (chosen->copy != copy) {
+            chosen->copy = copy;
+            // The main entry is often about the same video, and would keep the old copy.
+            if (settings_.main.video == chosen->video) settings_.main.copy = copy;
+            settings_.Save();
+        }
+        if (copy != wall.playing || !wall.player.Running()) Play(wall, copy);
+        return;
+    }
+
+    // Until there is a copy for this size, the last one is scaled.
+    if (!wall.player.Running() && Exists(chosen->copy)) Play(wall, chosen->copy);
+    if (!convert || busy_ || !converted_ || copy == wall.refused) return;
+    if (!Exists(chosen->video)) {
+        Log(L"The original video is gone; %s",
+            wall.player.Running() ? L"playing the copy made earlier" : L"there is no copy");
+        return;
+    }
+    Convert(wall.screen, *chosen, true);
 }
 
-void App::RemoveWallpaper() {
-    player_.Stop();
-    if (wallpaper_ && IsWindow(wallpaper_)) DestroyWindow(wallpaper_);
-    wallpaper_ = nullptr;
+void App::Play(Wall& wall, const std::wstring& copy) {
+    wall.player.Stop();
+    wall.playing = copy;
+    if (!wall.window || !IsWindow(wall.window) || !desktop::Reposition(wall.window, wall.screen.area)) {
+        if (wall.window && IsWindow(wall.window)) DestroyWindow(wall.window);
+        wall.window = desktop::CreateWallpaperWindow(instance_, kWallpaperClass, wall.screen.area);
+        if (!wall.window) return;  // Watch tries again once there is a desktop
+        ShowWindow(wall.window, SW_SHOWNOACTIVATE);
+    }
+    wall.covered = visibility::IsCovered(wall.screen.area, visibility::OpaqueWindows());
+    UpdatePause();
+    wall.player.Start(wall.window, wall.screen.id, copy, settings_.decodeOnGpu);
 }
 
 void App::Watch() {
-    if (!Exists(settings_.copy)) return;
-    if (!desktop::InPlace(wallpaper_)) {
-        const bool existed = wallpaper_ && IsWindow(wallpaper_);
-        if (existed && desktop::Reposition(wallpaper_)) {
-            Log(L"Explorer reordered the desktop; moved back into place");
-        } else {
-            Log(L"The desktop was rebuilt; starting again on the new one");
-            Play(settings_.copy);
-            return;
+    const std::vector<RECT> windows = visibility::OpaqueWindows();
+    for (const auto& wall : walls_) {
+        if (wall->playing.empty()) continue;
+        if (!desktop::InPlace(wall->window, wall->screen.area)) {
+            if (wall->window && IsWindow(wall->window) && desktop::Reposition(wall->window, wall->screen.area)) {
+                Log(L"Explorer changed the desktop; moved back into place");
+            } else if (Exists(wall->playing)) {
+                Log(L"The desktop was rebuilt; starting again on the new one");
+                Play(*wall, std::wstring(wall->playing));
+            }
         }
+        wall->covered = visibility::IsCovered(wall->screen.area, windows);
     }
-    covered_ = visibility::DesktopIsCovered();
     UpdatePause();
 }
 
+// Some reasons to pause are about the whole PC. Windows can also cover one screen
+// and leave the others in view.
 void App::UpdatePause() {
     const wchar_t* reason = settings_.paused                 ? L"paused"
                             : asleep_                        ? L"paused while the PC sleeps"
                             : screenOff_                     ? L"paused while the screen is off"
                             : locked_                        ? L"paused while the PC is locked"
                             : batterySaver_ || energySaver_  ? L"paused to save battery"
-                            : covered_ && settings_.pauseWhenCovered ? L"paused behind your windows"
                                                              : nullptr;
-    player_.SetPaused(reason != nullptr);
+    bool any = false, inView = false;
+    for (const auto& wall : walls_) {
+        const bool hidden = wall->covered && settings_.pauseWhenCovered;
+        wall->player.SetPaused(reason || hidden);
+        if (wall->playing.empty()) continue;
+        any = true;
+        if (!hidden) inView = true;
+    }
+    if (!reason && any && !inView) reason = L"paused behind your windows";
     if (reason == pauseReason_) return;
     pauseReason_ = reason;
     Log(L"Now %s", reason ? reason : L"playing");
@@ -308,46 +430,80 @@ void App::ShowTrayIcon() {
 
 void App::UpdateTrayTip() {
     if (!window_) return;
+    const bool playing =
+        std::any_of(walls_.begin(), walls_.end(), [](const auto& wall) { return wall->player.Running(); });
     const wchar_t* state = !converted_    ? L"preparing your wallpaper"
                            : pauseReason_ ? pauseReason_
-                           : player_.Running() ? L"playing"
-                                               : L"no video chosen";
+                           : playing      ? L"playing"
+                                          : L"no video chosen";
     _snwprintf_s(tray_.szTip, _TRUNCATE, L"Parde: %s", state);
     tray_.uFlags = NIF_TIP | NIF_SHOWTIP;
     Shell_NotifyIconW(NIM_MODIFY, &tray_);
 }
 
+std::vector<Screen> App::Connected() const {
+    std::vector<Screen> list;
+    for (const auto& wall : walls_) list.push_back(wall->screen);
+    return list;
+}
+
+// As in "Screen 2: DELL U2720Q". The number tells equal ones apart.
+std::wstring App::NameOf(const Screen& screen) const {
+    std::wstring name = L"Screen";
+    for (size_t i = 0; i < walls_.size(); ++i) {
+        if (walls_[i]->screen.id == screen.id) name += L" " + std::to_wstring(i + 1);
+    }
+    if (!screen.name.empty()) name += L": " + screen.name;
+    return name;
+}
+
+// What a screen has now, to start a change from. One without a choice of its own
+// gets the frame rate and layout of the main screen.
+Wallpaper App::ChoiceFor(const Screen& screen) {
+    if (const Wallpaper* chosen = settings_.Find(screen)) return *chosen;
+    Wallpaper none = settings_.main;
+    none.video.clear();
+    none.copy.clear();
+    return none;
+}
+
 void App::ShowMenu(POINT at) {
     const HMENU menu = CreatePopupMenu();
-    const HMENU rates = CreatePopupMenu();
-    const HMENU layouts = CreatePopupMenu();
     const UINT ready = converted_ && !busy_ ? MF_ENABLED : MF_GRAYED;
-    const auto check = [](bool on) { return on ? MF_CHECKED : MF_UNCHECKED; };
+    const std::vector<Screen> shown = Connected();  // they can change while the menu is open
 
-    AppendMenuW(rates, MF_STRING | check(settings_.fps == 20), kFps20, L"20 frames per second (lightest)");
-    AppendMenuW(rates, MF_STRING | check(settings_.fps == 24), kFps24, L"24 frames per second (like a film)");
-    AppendMenuW(rates, MF_STRING | check(settings_.fps == 30), kFps30, L"30 frames per second");
-    AppendMenuW(rates, MF_STRING | check(settings_.fps == 60), kFps60, L"60 frames per second (heaviest)");
-
-    constexpr const wchar_t* kLayouts[] = {L"Fill the screen (cuts off what doesn't fit)", L"Fit the whole video (black bars)",
-                                           L"Stretch to the screen (changes its shape)",
-                                           L"Crop to the middle (original size)"};
-    for (UINT i = 0; i < ARRAYSIZE(kLayouts); ++i) {
-        AppendMenuW(layouts, MF_STRING | check(static_cast<UINT>(settings_.layout) == i), kFill + i, kLayouts[i]);
+    // With one screen, its commands are in the menu itself.
+    const bool single = shown.size() == 1;
+    if (single) {
+        AppendMenuW(menu, MF_STRING | ready, kScreens + kChoose, L"Choose a video…");
+        SetMenuDefaultItem(menu, kScreens + kChoose, FALSE);
+    } else {
+        for (UINT i = 0; i < shown.size(); ++i) {
+            const UINT first = kScreens + i * kPerScreen;
+            const Wallpaper wallpaper = ChoiceFor(shown[i]);
+            const UINT changeable = wallpaper.video.empty() ? MF_GRAYED : ready;
+            const HMENU own = CreatePopupMenu();
+            AppendMenuW(own, MF_STRING | ready, first + kChoose, L"Choose a video…");
+            AddQuality(own, first, wallpaper, changeable);
+            AppendMenuW(own, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(own, MF_STRING | changeable, first + kRemove, L"Remove the video");
+            SetMenuDefaultItem(own, first + kChoose, FALSE);
+            const std::wstring name = ForMenu(NameOf(shown[i])) + (shown[i].main ? L" (main)" : L"");
+            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(own), name.c_str());
+        }
+        if (!shown.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
-
-    AppendMenuW(menu, MF_STRING | ready, kChoose, L"Choose a video…");
     AppendMenuW(menu, MF_STRING, kPause, settings_.paused ? L"Resume" : L"Pause");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_POPUP | ready, reinterpret_cast<UINT_PTR>(rates), L"Smoothness");
-    AppendMenuW(menu, MF_POPUP | ready, reinterpret_cast<UINT_PTR>(layouts), L"Layout");
-    AppendMenuW(menu, MF_STRING | check(settings_.pauseWhenCovered), kPauseWhenCovered,
+    if (single) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AddQuality(menu, kScreens, ChoiceFor(shown[0]), ready);
+    }
+    AppendMenuW(menu, MF_STRING | Check(settings_.pauseWhenCovered), kPauseWhenCovered,
                 L"Pause when windows cover the desktop");
-    AppendMenuW(menu, MF_STRING | check(!settings_.decodeOnGpu), kDecodeOnCpu, L"Decode on the CPU (uses more power)");
-    AppendMenuW(menu, MF_STRING | check(StartsWithWindows()), kStartWithWindows, L"Start with Windows");
+    AppendMenuW(menu, MF_STRING | Check(!settings_.decodeOnGpu), kDecodeOnCpu, L"Decode on the CPU (uses more power)");
+    AppendMenuW(menu, MF_STRING | Check(StartsWithWindows()), kStartWithWindows, L"Start with Windows");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kQuit, L"Quit");
-    SetMenuDefaultItem(menu, kChoose, FALSE);
 
     // Without the focus, the menu would not close when the user clicks elsewhere.
     SetForegroundWindow(window_);
@@ -355,32 +511,39 @@ void App::ShowMenu(POINT at) {
         menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, at.x, at.y, window_, nullptr));
     PostMessageW(window_, WM_NULL, 0, 0);
     DestroyMenu(menu);
-    if (command) OnCommand(command);
+    if (command >= kScreens) {
+        OnScreenCommand(shown[(command - kScreens) / kPerScreen], (command - kScreens) % kPerScreen);
+    } else if (command) {
+        OnCommand(command);
+    }
+}
+
+void App::OnScreenCommand(const Screen& screen, UINT command) {
+    if (command == kChoose) {
+        ChooseVideo(screen);
+        return;
+    }
+    Wallpaper wanted = ChoiceFor(screen);
+    if (command == kRemove) {
+        wanted.video.clear();
+    } else if (command >= kFill) {
+        wanted.layout = static_cast<importer::Layout>(command - kFill);
+    } else {
+        wanted.fps = command == kFps20 ? 20 : command == kFps24 ? 24 : command == kFps30 ? 30 : 60;
+    }
+    if (!wanted.video.empty() && !Exists(wanted.video)) {
+        dialogs::ShowError(L"This can't be changed now", L"The original video file is no longer there.");
+        return;
+    }
+    Change(screen, std::move(wanted));
 }
 
 void App::OnCommand(UINT command) {
     switch (command) {
-        case kChoose:
-            ChooseVideo();
-            break;
         case kPause:
             settings_.paused = !settings_.paused;
             settings_.Save();
             UpdatePause();
-            break;
-        case kFps20:
-        case kFps24:
-        case kFps30:
-        case kFps60:
-            settings_.fps = command == kFps20 ? 20 : command == kFps24 ? 24 : command == kFps30 ? 30 : 60;
-            Reconvert();
-            break;
-        case kFill:
-        case kFit:
-        case kStretch:
-        case kCrop:
-            settings_.layout = static_cast<importer::Layout>(command - kFill);
-            Reconvert();
             break;
         case kPauseWhenCovered:
             settings_.pauseWhenCovered = !settings_.pauseWhenCovered;
@@ -390,7 +553,9 @@ void App::OnCommand(UINT command) {
         case kDecodeOnCpu:
             settings_.decodeOnGpu = !settings_.decodeOnGpu;
             settings_.Save();
-            if (Exists(settings_.copy)) Play(settings_.copy);
+            for (const auto& wall : walls_) {
+                if (Exists(wall->playing)) Play(*wall, std::wstring(wall->playing));
+            }
             break;
         case kStartWithWindows:
             SetStartsWithWindows(!StartsWithWindows());
@@ -440,33 +605,43 @@ LRESULT App::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case kChooseMessage:
-            ChooseVideo();
+            UseVideo(std::max<UINT>(static_cast<UINT>(wParam), 1), L"");
+            return 0;
+        case kUseMessage:
+            UseVideo(static_cast<UINT>(wParam), std::wstring(askedVideo_));
             return 0;
         case kConvertedMessage:
-            OnConverted();
+            if (converted_) OnConverted();
             return 0;
         case WM_COPYDATA: {
             const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
-            if (data->dwData != 1 || busy_ || !converted_) return FALSE;
+            if (data->cbData < sizeof(wchar_t) || busy_ || !converted_) return FALSE;
             // Answer the sender first: converting can take a while.
-            pendingVideo_.assign(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t));
-            ReplyMessage(TRUE);
-            Use(std::wstring(pendingVideo_), false);
+            askedVideo_.assign(static_cast<const wchar_t*>(data->lpData), data->cbData / sizeof(wchar_t));
+            PostMessageW(window_, kUseMessage, data->dwData, 0);
             return TRUE;
         }
         case WM_TIMER:
             if (wParam != kWatchTimer) KillTimer(window_, wParam);
-            if (wParam == kScreenTimer) {
-                if (!settings_.video.empty()) Use(settings_.video, true);
+            if (wParam == kScreensTimer) {
+                FindScreens();
+                Refresh(false);
+            } else if (wParam == kSettledTimer) {
+                if (busy_ || !converted_) {
+                    SetTimer(window_, kSettledTimer, kSettledDelay, nullptr);
+                    return 0;
+                }
+                for (const auto& wall : walls_) wall->refused.clear();
+                Refresh(true);
             } else {
                 Watch();
             }
             return 0;
         case WM_DISPLAYCHANGE:
-            if (wallpaper_ && IsWindow(wallpaper_)) desktop::Reposition(wallpaper_);
+            SetTimer(window_, kScreensTimer, 100, nullptr);
             // Games change the resolution for a while, so wait before making a
             // copy for the new one. Until then the old copy is scaled.
-            SetTimer(window_, kScreenTimer, 8000, nullptr);
+            SetTimer(window_, kSettledTimer, kSettledDelay, nullptr);
             return 0;
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT) locked_ = true;
@@ -499,7 +674,7 @@ LRESULT App::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             WTSUnRegisterSessionNotification(window_);
             Shell_NotifyIconW(NIM_DELETE, &tray_);
-            RemoveWallpaper();
+            for (const auto& wall : walls_) wall->Clear();
             window_ = nullptr;
             PostQuitMessage(0);
             return 0;

@@ -2,6 +2,8 @@
 
 namespace {
 
+// The main screen's choice and everything that is not about one screen. Screens
+// with their own choice have a section each, named by Screen::id.
 constexpr wchar_t kSection[] = L"Parde";
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunName[] = L"Parde";
@@ -22,15 +24,49 @@ void MakeUnicode() {
     CloseHandle(file);
 }
 
-void Write(const wchar_t* key, const std::wstring& value) {
-    WritePrivateProfileStringW(kSection, key, value.c_str(), File().c_str());
+void Write(const wchar_t* section, const wchar_t* key, const std::wstring& value) {
+    WritePrivateProfileStringW(section, key, value.c_str(), File().c_str());
 }
 
-std::wstring Read(const wchar_t* key) {
+std::wstring Read(const wchar_t* section, const wchar_t* key) {
     std::wstring value(32768, L'\0');
-    value.resize(GetPrivateProfileStringW(kSection, key, L"", value.data(), static_cast<DWORD>(value.size()),
+    value.resize(GetPrivateProfileStringW(section, key, L"", value.data(), static_cast<DWORD>(value.size()),
                                           File().c_str()));
     return value;
+}
+
+UINT ReadNumber(const wchar_t* section, const wchar_t* key, UINT missing) {
+    return GetPrivateProfileIntW(section, key, static_cast<INT>(missing), File().c_str());
+}
+
+Wallpaper ReadWallpaper(const wchar_t* section) {
+    Wallpaper wallpaper;
+    wallpaper.video = Read(section, L"video");
+    wallpaper.copy = Read(section, L"copy");
+    const UINT fps = ReadNumber(section, L"fps", 20);
+    if (fps == 24 || fps == 30 || fps == 60) wallpaper.fps = fps;
+    const UINT layout = ReadNumber(section, L"layout", 0);
+    if (layout <= 3) wallpaper.layout = static_cast<importer::Layout>(layout);
+    return wallpaper;
+}
+
+void WriteWallpaper(const wchar_t* section, const Wallpaper& wallpaper) {
+    Write(section, L"video", wallpaper.video);
+    Write(section, L"copy", wallpaper.copy);
+    Write(section, L"fps", std::to_wstring(wallpaper.fps));
+    Write(section, L"layout", std::to_wstring(static_cast<UINT>(wallpaper.layout)));
+}
+
+std::vector<std::wstring> Sections() {
+    std::wstring names(32768, L'\0');
+    names.resize(GetPrivateProfileSectionNamesW(names.data(), static_cast<DWORD>(names.size()), File().c_str()));
+    // Each name ends with a zero.
+    std::vector<std::wstring> sections;
+    for (size_t start = 0; start < names.size();) {
+        sections.emplace_back(names.c_str() + start);
+        start += sections.back().size() + 1;
+    }
+    return sections;
 }
 
 std::wstring RunCommand() {
@@ -42,26 +78,47 @@ std::wstring RunCommand() {
 }  // namespace
 
 void Settings::Load() {
-    video = Read(L"video");
-    copy = Read(L"copy");
-    fps = GetPrivateProfileIntW(kSection, L"fps", 20, File().c_str());
-    if (fps != 24 && fps != 30 && fps != 60) fps = 20;
-    const UINT stored = GetPrivateProfileIntW(kSection, L"layout", 0, File().c_str());
-    layout = stored <= 3 ? static_cast<importer::Layout>(stored) : importer::Layout::Fill;
-    decodeOnGpu = GetPrivateProfileIntW(kSection, L"decode_on_gpu", 1, File().c_str()) != 0;
-    pauseWhenCovered = GetPrivateProfileIntW(kSection, L"pause_when_covered", 1, File().c_str()) != 0;
-    paused = GetPrivateProfileIntW(kSection, L"paused", 0, File().c_str()) != 0;
+    main = ReadWallpaper(kSection);
+    own.clear();
+    for (const std::wstring& section : Sections()) {
+        if (section != kSection) own[section] = ReadWallpaper(section.c_str());
+    }
+    decodeOnGpu = ReadNumber(kSection, L"decode_on_gpu", 1) != 0;
+    pauseWhenCovered = ReadNumber(kSection, L"pause_when_covered", 1) != 0;
+    paused = ReadNumber(kSection, L"paused", 0) != 0;
 }
 
 void Settings::Save() const {
     MakeUnicode();
-    Write(L"video", video);
-    Write(L"copy", copy);
-    Write(L"fps", std::to_wstring(fps));
-    Write(L"layout", std::to_wstring(static_cast<UINT>(layout)));
-    Write(L"decode_on_gpu", decodeOnGpu ? L"1" : L"0");
-    Write(L"pause_when_covered", pauseWhenCovered ? L"1" : L"0");
-    Write(L"paused", paused ? L"1" : L"0");
+    WriteWallpaper(kSection, main);
+    for (const auto& [screen, wallpaper] : own) WriteWallpaper(screen.c_str(), wallpaper);
+    Write(kSection, L"decode_on_gpu", decodeOnGpu ? L"1" : L"0");
+    Write(kSection, L"pause_when_covered", pauseWhenCovered ? L"1" : L"0");
+    Write(kSection, L"paused", paused ? L"1" : L"0");
+}
+
+Wallpaper* Settings::Find(const Screen& screen) {
+    const auto found = own.find(screen.id);
+    if (found != own.end()) return &found->second;
+    return screen.main ? &main : nullptr;
+}
+
+void Settings::Choose(const Screen& screen, const Wallpaper& wallpaper, const std::vector<Screen>& connected) {
+    if (!screen.main || !own.empty()) {
+        // From now on the screens differ, so the main one must keep what it shows
+        // even if another one becomes the main screen.
+        for (const Screen& other : connected) {
+            if (other.main && !main.video.empty()) own.try_emplace(other.id, main);
+        }
+        own[screen.id] = wallpaper;
+    }
+    if (screen.main) main = wallpaper;
+}
+
+std::vector<std::wstring> Settings::Copies() const {
+    std::vector<std::wstring> copies{main.copy};
+    for (const auto& [screen, wallpaper] : own) copies.push_back(wallpaper.copy);
+    return copies;
 }
 
 bool StartsWithWindows() {

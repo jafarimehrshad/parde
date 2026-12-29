@@ -21,7 +21,7 @@ void Presenter::Close() {
     onScreen_.clear();
     decodeChain_.Reset();
     decoderTextures_.Reset();
-    uploadChain_.Reset();
+    copyChain_.Reset();
     upload_.Reset();
     visual_.Reset();
     target_.Reset();
@@ -35,13 +35,14 @@ void Presenter::Close() {
     device_.Reset();
     if (surface_) CloseHandle(surface_);
     surface_ = nullptr;
-    width_ = height_ = uploadWidth_ = uploadHeight_ = 0;
+    width_ = height_ = copyWidth_ = copyHeight_ = 0;
+    mustCopy_ = false;
 }
 
-bool Presenter::Open(HWND window) {
+bool Presenter::Open(HWND window, const std::wstring& screen) {
     Close();
     window_ = window;
-    if (!graphics::OpenDisplayGpu(&device_, &context_)) return false;
+    if (!graphics::OpenDisplayGpu(screen, &device_, &context_)) return false;
 
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
@@ -88,13 +89,22 @@ HRESULT Presenter::NewSurface(HANDLE* surface) {
 HRESULT Presenter::Show(ComPtr<IMFSample> picture, const FrameFormat& format, ComPtr<IMFSample>* retired) {
     UINT slice = 0;
     const ComPtr<ID3D11Texture2D> texture = graphics::TextureOf(picture.Get(), &slice);
-    if (!texture) {
-        const HRESULT hr = ShowMemory(picture.Get(), format);
+    if (texture && !mustCopy_ && decoderTextures_ != texture) {
+        const HRESULT hr = OpenDecodeChain(texture.Get(), format);
+        if (hr == E_INVALIDARG || hr == DXGI_ERROR_INVALID_CALL) {
+            Log(L"This GPU can't show the decoder's own pictures (0x%08X); copying them", static_cast<unsigned>(hr));
+            mustCopy_ = true;
+        } else if (FAILED(hr)) {
+            return hr;
+        }
+    }
+    if (!texture || mustCopy_) {
+        const HRESULT hr = texture ? ShowCopy(texture.Get(), slice, format) : ShowMemory(picture.Get(), format);
         *retired = std::move(picture);  // it was copied, so it is free already
         return hr;
     }
 
-    const HRESULT hr = ShowTexture(texture.Get(), slice, format);
+    const HRESULT hr = ShowTexture(slice, format);
     if (FAILED(hr)) return hr;
     onScreen_.push_back(std::move(picture));
     if (onScreen_.size() > kPicturesInUse) {
@@ -117,31 +127,32 @@ HRESULT Presenter::FitDecoderTextures(const FrameFormat& format) {
     return hr;
 }
 
-HRESULT Presenter::ShowTexture(ID3D11Texture2D* texture, UINT slice, const FrameFormat& format) {
-    const bool resized = WindowResized();
-    if (decoderTextures_.Get() != texture) {
-        ComPtr<IDXGIResource> resource;
-        HANDLE surface = nullptr;
-        HRESULT hr = texture->QueryInterface(IID_PPV_ARGS(&resource));
-        if (SUCCEEDED(hr)) hr = NewSurface(&surface);
-        DXGI_DECODE_SWAP_CHAIN_DESC desc{kVideo};
-        if (SUCCEEDED(hr)) {
-            hr = factory_->CreateDecodeSwapChainForCompositionSurfaceHandle(device_.Get(), surface, &desc,
-                                                                            resource.Get(), nullptr, &decodeChain_);
-        }
-        if (SUCCEEDED(hr)) hr = FitDecoderTextures(format);
-        if (SUCCEEDED(hr)) hr = composition_->Commit();
-        if (FAILED(hr)) return hr;
-        decoderTextures_ = texture;
-    } else if (resized) {
+HRESULT Presenter::OpenDecodeChain(ID3D11Texture2D* texture, const FrameFormat& format) {
+    ComPtr<IDXGIResource> resource;
+    HANDLE surface = nullptr;
+    HRESULT hr = texture->QueryInterface(IID_PPV_ARGS(&resource));
+    if (SUCCEEDED(hr)) hr = NewSurface(&surface);
+    DXGI_DECODE_SWAP_CHAIN_DESC desc{kVideo};
+    if (SUCCEEDED(hr)) {
+        hr = factory_->CreateDecodeSwapChainForCompositionSurfaceHandle(device_.Get(), surface, &desc, resource.Get(),
+                                                                        nullptr, &decodeChain_);
+    }
+    if (SUCCEEDED(hr)) hr = FitDecoderTextures(format);
+    if (SUCCEEDED(hr)) hr = composition_->Commit();
+    if (SUCCEEDED(hr)) decoderTextures_ = texture;
+    return hr;
+}
+
+HRESULT Presenter::ShowTexture(UINT slice, const FrameFormat& format) {
+    if (WindowResized()) {
         const HRESULT hr = FitDecoderTextures(format);
         if (FAILED(hr)) return hr;
     }
     return decodeChain_->PresentBuffer(slice, 1, 0);
 }
 
-// The compositor scales the uploaded picture; the window cuts off the rest.
-HRESULT Presenter::FitUpload(const FrameFormat& format) {
+// The compositor scales the copied picture; the window cuts off the rest.
+HRESULT Presenter::FitCopies(const FrameFormat& format) {
     const RECT source = graphics::CropToFill(format.width, format.height, width_, height_);
     const float scaleX = float(width_) / float(source.right - source.left);
     const float scaleY = float(height_) / float(source.bottom - source.top);
@@ -155,49 +166,67 @@ HRESULT Presenter::FitUpload(const FrameFormat& format) {
     return hr;
 }
 
-HRESULT Presenter::ShowMemory(IMFSample* picture, const FrameFormat& format) {
+// Makes the swap chain that pictures are copied into, unless there is one that fits.
+HRESULT Presenter::OpenCopyChain(const FrameFormat& format) {
     const bool resized = WindowResized();
-    HRESULT hr = S_OK;
-    if (!uploadChain_ || uploadWidth_ != format.width || uploadHeight_ != format.height) {
-        HANDLE surface = nullptr;
-        hr = NewSurface(&surface);
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = (format.width + 1) & ~1u;
-        desc.Height = (format.height + 1) & ~1u;
-        desc.Format = DXGI_FORMAT_NV12;
-        desc.SampleDesc.Count = 1;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        desc.BufferCount = 2;
-        desc.Scaling = DXGI_SCALING_STRETCH;
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-        desc.Flags = kVideo;
-        if (SUCCEEDED(hr)) {
-            hr = factory_->CreateSwapChainForCompositionSurfaceHandle(device_.Get(), surface, &desc, nullptr,
-                                                                      uploadChain_.ReleaseAndGetAddressOf());
-        }
-        ComPtr<IDXGISwapChain3> colour;
-        if (SUCCEEDED(hr) && SUCCEEDED(uploadChain_.As(&colour))) {
-            colour->SetColorSpace1(format.bt601 ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
-                                                : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
-        }
+    if (copyChain_ && copyWidth_ == format.width && copyHeight_ == format.height) {
+        return resized ? FitCopies(format) : S_OK;
+    }
+    HANDLE surface = nullptr;
+    HRESULT hr = NewSurface(&surface);
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = (format.width + 1) & ~1u;
+    desc.Height = (format.height + 1) & ~1u;
+    desc.Format = DXGI_FORMAT_NV12;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    desc.Flags = kVideo;
+    if (SUCCEEDED(hr)) {
+        hr = factory_->CreateSwapChainForCompositionSurfaceHandle(device_.Get(), surface, &desc, nullptr,
+                                                                  copyChain_.ReleaseAndGetAddressOf());
+    }
+    ComPtr<IDXGISwapChain3> colour;
+    if (SUCCEEDED(hr) && SUCCEEDED(copyChain_.As(&colour))) {
+        colour->SetColorSpace1(format.bt601 ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
+                                            : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+    }
+    if (SUCCEEDED(hr)) hr = FitCopies(format);
+    if (FAILED(hr)) return hr;
+    copyWidth_ = format.width;
+    copyHeight_ = format.height;
+    upload_.Reset();
+    return S_OK;
+}
 
+// Copies a decoded picture within the GPU's memory.
+HRESULT Presenter::ShowCopy(ID3D11Texture2D* texture, UINT slice, const FrameFormat& format) {
+    HRESULT hr = OpenCopyChain(format);
+    ComPtr<ID3D11Texture2D> back;
+    if (SUCCEEDED(hr)) hr = copyChain_->GetBuffer(0, IID_PPV_ARGS(&back));
+    if (FAILED(hr)) return hr;
+    // The decoder's textures can be larger than the picture.
+    const D3D11_BOX picture{0, 0, 0, (format.width + 1) & ~1u, (format.height + 1) & ~1u, 1};
+    context_->CopySubresourceRegion(back.Get(), 0, 0, 0, 0, texture, slice, &picture);
+    return copyChain_->Present(1, 0);
+}
+
+HRESULT Presenter::ShowMemory(IMFSample* picture, const FrameFormat& format) {
+    HRESULT hr = OpenCopyChain(format);
+    if (SUCCEEDED(hr) && !upload_) {
         D3D11_TEXTURE2D_DESC staging{};
-        staging.Width = desc.Width;
-        staging.Height = desc.Height;
+        staging.Width = (format.width + 1) & ~1u;
+        staging.Height = (format.height + 1) & ~1u;
         staging.MipLevels = staging.ArraySize = staging.SampleDesc.Count = 1;
         staging.Format = DXGI_FORMAT_NV12;
         staging.Usage = D3D11_USAGE_STAGING;
         staging.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (SUCCEEDED(hr)) hr = device_->CreateTexture2D(&staging, nullptr, upload_.ReleaseAndGetAddressOf());
-        if (SUCCEEDED(hr)) hr = FitUpload(format);
-        if (FAILED(hr)) return hr;
-        uploadWidth_ = format.width;
-        uploadHeight_ = format.height;
-    } else if (resized) {
-        hr = FitUpload(format);
-        if (FAILED(hr)) return hr;
+        hr = device_->CreateTexture2D(&staging, nullptr, &upload_);
     }
+    if (FAILED(hr)) return hr;
 
     ComPtr<IMFMediaBuffer> buffer;
     BYTE* pixels = nullptr;
@@ -224,10 +253,10 @@ HRESULT Presenter::ShowMemory(IMFSample* picture, const FrameFormat& format) {
     if (FAILED(hr)) return hr;
 
     ComPtr<ID3D11Texture2D> back;
-    hr = uploadChain_->GetBuffer(0, IID_PPV_ARGS(&back));
+    hr = copyChain_->GetBuffer(0, IID_PPV_ARGS(&back));
     if (FAILED(hr)) return hr;
     context_->CopyResource(back.Get(), upload_.Get());
-    return uploadChain_->Present(1, 0);
+    return copyChain_->Present(1, 0);
 }
 
 void Presenter::Trim() {
